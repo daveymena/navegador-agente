@@ -577,6 +577,12 @@ async function runHostedChatTask(task, signal) {
     task.result = { success: true, summary, evidence };
     message('agent', summary, 'Asistente', kind);
   };
+  if (/^(?:(?:abre|abrir|muestra|muestrame|entra (?:a|en)|vamos a (?:entrar a|abrir)|ir a) )?(?:el panel de )?(?:meta(?: ads)?|el administrador de anuncios|anuncios de facebook)$/.test(text)) {
+    return say('Toca «Meta Ads en VentasPro» debajo del chat. Abre en otra pestaña tu panel conectado; no crea ni publica anuncios.');
+  }
+  if (/^(?:(?:abre|abrir|entra (?:a|en)|vamos a entrar a|ir a) )?(?:facebook|marketplace)(?: (?:para|e) .{1,70})?$/.test(text)) {
+    return say('Para anuncios, toca «Meta Ads en VentasPro» debajo del chat. Para iniciar sesión personal o preparar una ficha de Marketplace, usa el Navegador Agente de tu PC. Esta versión alojada no traslada tu sesión.');
+  }
   const info = browser.state;
   if (/^(que (pagina|sitio) (esta abiert[oa]|abriste|ves)|dime (el )?titulo( de la pagina( actual)?)?|cual es (el titulo|la pagina actual))$/.test(text)) {
     if (!info.ready || !info.title || !info.url) return say('Todavía no hay una página abierta. Prueba «Abre ParqueoPro».');

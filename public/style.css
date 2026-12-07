@@ -1346,3 +1346,5 @@ body.focus-mode .browser-footer { flex: none; }
   body.focus-mode .app-shell > .workspace { padding:5px; }
   body.focus-mode .browser-card { height:100%; }
 }
+
+.shortcut-link { text-decoration:none; display:inline-flex; align-items:center; gap:6px; }

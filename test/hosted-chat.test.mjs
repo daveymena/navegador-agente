@@ -32,6 +32,14 @@ test('chat de móvil: vista inicial, seguimiento, página verificada, cambio de 
     await page.getByRole('button',{name:'Chat',exact:true}).tap();
     await submit('¿Qué página está abierta?');
     await page.locator('#messages').getByText(/Ahora está abierta «Nueva pestaña/).waitFor();
+    const shortcut = page.getByRole('link',{name:/Meta Ads en VentasPro/});
+    assert.ok(await shortcut.isVisible());
+    assert.equal(await shortcut.getAttribute('href'),'https://ventasproia.com/facebook');
+    assert.equal(await shortcut.getAttribute('target'),'_blank');
+    assert.match(await shortcut.getAttribute('rel'),/noopener/);
+    await submit('Abre Meta Ads');
+    await page.locator('#messages').getByText(/Abre en otra pestaña tu panel conectado/).waitFor();
+    assert.equal(await page.context().pages().length,1);
     await submit('Publica un producto');
     await page.locator('#messages').getByText(/No puedo publicar ni modificar sitios/).waitFor();
     await submit('Abre example.org');

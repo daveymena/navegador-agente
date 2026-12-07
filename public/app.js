@@ -342,6 +342,7 @@ function renderHeader(state) {
   const real = state.realBrowsing !== false;
   const hosted = state.hostedDemo || state.hostedReadOnly;
   byId('real-test-button').hidden = !real;
+  byId('meta-ads-shortcut').hidden = !state.hostedReadOnly;
   if (state.hostedReadOnly) byId('real-test-button').textContent = 'Abrir sitio autorizado ↗';
   byId('demo-ai-button').hidden = Boolean(hosted);
   byId('file-input').closest('.upload-row').hidden = Boolean(hosted);
