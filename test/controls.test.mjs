@@ -2,6 +2,19 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { startApp } from './helpers.mjs';
 
+test('PUBLIC_ACCESS deja el panel sin login', { timeout: 60000 }, async () => {
+  const app = await startApp({ label: 'public-access', env: { HOST: '0.0.0.0', PUBLIC_ACCESS: '1' } });
+  try {
+    const response = await fetch(app.baseUrl + '/api/state');
+    assert.equal(response.status, 200);
+    const state = await response.json();
+    assert.equal(state.publicAccess, true);
+    assert.equal(state.authRequired, false);
+  } finally {
+    await app.stop();
+  }
+});
+
 test('controles: cancelar pendientes, borrar historial y permitir contraseñas', { timeout: 60000 }, async () => {
   const app = await startApp({ label: 'controls' });
   try {

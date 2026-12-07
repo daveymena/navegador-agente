@@ -31,6 +31,7 @@ test('config: loadConfig devuelve la forma anidada con defaults del contrato', (
   assert.equal(config.port, 3000);
   assert.equal(config.host, '127.0.0.1');
   assert.equal(config.password, '');
+  assert.equal(config.publicAccess, false);
   assert.equal(config.allowExternal, true);
   assert.equal(config.allowPrivate, true);
   assert.equal(config.allowPasswords, false);
@@ -175,6 +176,13 @@ test('config: HOST no local exige APP_PASSWORD y admite red externa con contrase
     () => loadConfig({ HOST: '0.0.0.0', DATA_DIR: tempPath(), APP_PASSWORD: 'clave', ALLOW_EXTERNAL_BROWSING: '0' }),
     /demo aislada|solo puede escuchar en localhost/i
   );
+});
+
+test('config: PUBLIC_ACCESS permite acceso público sin APP_PASSWORD', () => {
+  const config = loadConfig({ HOST: '0.0.0.0', DATA_DIR: tempPath(), PUBLIC_ACCESS: '1' });
+  assert.equal(config.publicAccess, true);
+  assert.equal(config.password, '');
+  assert.equal(config.host, '0.0.0.0');
 });
 
 test('config: loadConfig no muta el objeto de entorno', () => {

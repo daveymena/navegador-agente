@@ -20,6 +20,7 @@ El proyecto se sube a GitHub como `daveymena/navegador-agente` (rama `main`). En
 | `HOST` | `0.0.0.0` | Dentro del contenedor. |
 | `PORT` | `3000` | Igual al puerto del servicio. |
 | `APP_PASSWORD` | una contraseña larga | **Obligatoria** fuera de localhost; protege la UI. |
+| `PUBLIC_ACCESS` | `0` / `1` | `1` desactiva el login (público). Solo si asumes el riesgo. |
 | `DATA_DIR` | `/app/data` | Debe ser un volumen persistente. |
 | `CHROME_CHANNEL` | `chromium` | Imagen incluye Chromium de Playwright. |
 | `HEADLESS` | `1` | Contenedor sin pantalla; la UI transmite la pantalla en vivo. |

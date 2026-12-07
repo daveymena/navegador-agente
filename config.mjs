@@ -44,6 +44,9 @@ export function loadConfig(env = process.env) {
   const port = int(env.PORT, 3000, { min: 1, max: 65535 });
   const host = String(env.HOST || '127.0.0.1');
   const password = String(env.APP_PASSWORD || '');
+  // Acceso deliberadamente público (sin login). Solo para instalaciones donde el
+  // propietario asume el riesgo: la app controla un Chrome real y guarda sesiones.
+  const publicAccess = bool(env.PUBLIC_ACCESS, false);
   const allowExternal = bool(env.ALLOW_EXTERNAL_BROWSING, true);
   const localHost = isLocalHost(host);
   const allowPrivate = bool(env.ALLOW_PRIVATE_NETWORK, localHost);
@@ -79,8 +82,8 @@ export function loadConfig(env = process.env) {
   const tokenFile = path.join(dataDir, 'api-token.txt');
   const dialogPolicy = String(env.DIALOG_POLICY || 'accept').toLowerCase() === 'dismiss' ? 'dismiss' : 'accept';
 
-  if (!localHost && !password) {
-    throw new Error('APP_PASSWORD es obligatoria al escuchar fuera de localhost.');
+  if (!localHost && !password && !publicAccess) {
+    throw new Error('APP_PASSWORD es obligatoria al escuchar fuera de localhost (o define PUBLIC_ACCESS=1 para acceso público sin contraseña).');
   }
   if (!localHost && !allowExternal) {
     throw new Error('La demo aislada (ALLOW_EXTERNAL_BROWSING=0) solo puede escuchar en localhost.');
@@ -103,6 +106,7 @@ export function loadConfig(env = process.env) {
     port,
     host,
     password,
+    publicAccess,
     allowExternal,
     allowPrivate,
     allowPasswords: bool(env.ALLOW_AGENT_PASSWORDS, false),

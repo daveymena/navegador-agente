@@ -159,6 +159,8 @@ function publicState({ includeToken = false } = {}) {
     headless: config.chrome.headless,
     persistKey: Boolean(config.persistLlmKey),
     allowPasswords: Boolean(config.allowPasswords),
+    publicAccess: Boolean(config.publicAccess),
+    authRequired: !config.publicAccess && Boolean(config.password),
     realBrowsing: config.allowExternal,
     startUrl: config.startUrl,
     ...(includeToken ? { apiToken: config.apiToken } : {}),
@@ -602,7 +604,7 @@ function secureCookie(req) {
 }
 
 function sessionAuthorized(req) {
-  if (!config.password) return true;
+  if (config.publicAccess || !config.password) return true;
   const cookies = String(req.headers.cookie || '');
   return cookies.split(';').some(part => part.trim() === 'navigator_session=' + sessionToken);
 }
@@ -1241,6 +1243,7 @@ const server = http.createServer(async (req, res) => {
       return await apiRoutes(req, res, url);
     }
     if (req.method === 'POST' && pathname === '/api/login') {
+      if (config.publicAccess) return json(res, 200, { ok: true, publicAccess: true });
       const input = await readBody(req);
       const supplied = crypto.createHash('sha256').update(String(input.password || '')).digest();
       const expected = crypto.createHash('sha256').update(config.password).digest();
@@ -1301,6 +1304,7 @@ server.listen(config.port, config.host, () => {
   console.log('  Navegador Agente v' + VERSION + ' · ' + address);
   console.log('  Modo: ' + (config.allowExternal ? 'navegación real' : 'demo aislado') + ' · Chrome ' + (config.chrome.headless ? 'headless' : 'visible'));
   console.log('  IA: ' + (llm.configured ? providerInfo(config).name + ' · ' + config.llm.model : 'sin clave (demo local disponible)'));
+  console.log('  Acceso: ' + (config.publicAccess ? 'PÚBLICO SIN CONTRASEÑA (PUBLIC_ACCESS=1)' : config.password ? 'protegido con APP_PASSWORD' : 'local sin contraseña'));
   console.log('  API v1: Authorization: Bearer ' + config.apiToken);
   console.log('  Token guardado en: ' + config.tokenFile);
   console.log('');

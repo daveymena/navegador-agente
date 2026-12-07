@@ -117,10 +117,14 @@ test('UI: carga, SSE en vivo, frames visibles, barra de dirección y control sin
     // Traspaso manual y vuelta al agente desde la UI.
     await page.locator('#control-button').click();
     await waitFor(async () => (await state()).mode === 'manual', { timeoutMs: 20000, message: 'modo manual' });
-    assert.match(await page.locator('#mode-pill').innerText(), /MANUAL/i);
+    await waitFor(async () => /MANUAL/i.test(await page.locator('#mode-pill').innerText()), {
+      timeoutMs: 5000, message: 'que la UI pinte MODO MANUAL'
+    });
     await page.locator('#control-button').click();
     await waitFor(async () => (await state()).mode === 'agent', { timeoutMs: 20000, message: 'vuelta al modo agente' });
-    assert.match(await page.locator('#mode-pill').innerText(), /AGENTE/i);
+    await waitFor(async () => /AGENTE/i.test(await page.locator('#mode-pill').innerText()), {
+      timeoutMs: 5000, message: 'que la UI pinte MODO AGENTE'
+    });
 
     // La UI refleja el estado sin errores de consola.
     const finalState = await state();

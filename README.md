@@ -182,6 +182,7 @@ modelo); el modo headless también está ahí.
 | --- | --- | --- |
 | `PORT` / `HOST` | `3000` / `127.0.0.1` | Escucha HTTP. |
 | `APP_PASSWORD` | vacío | Contraseña de la UI. **Obligatoria** si `HOST` no es localhost. |
+| `PUBLIC_ACCESS` | `0` | `1` desactiva el login y deja el panel público (riesgo: controla Chrome y sus sesiones). |
 | `DATA_DIR` | `./data` | Perfil de Chrome, estado, descargas, uploads y token. |
 | `AGENT_API_TOKEN` | autogenerado | Token Bearer de `/api/v1`. Se guarda en `DATA_DIR/api-token.txt`. |
 | `API_CORS_ORIGIN` | vacío | CORS para `/api/v1` (p. ej. `*`). |
@@ -233,7 +234,7 @@ Eventos en vivo: `GET /api/v1/events?token=...` (SSE): `state`, `frame`, `step`,
 ## Pruebas
 
 ```bash
-npm test        # 80 pruebas: unitarias + E2E con Chrome real, asistente, memoria, proveedores, bucles y controles personalizados
+npm test        # 82 pruebas: unitarias + E2E con Chrome real, asistente, memoria, proveedores, bucles y controles personalizados
 npm run doctor  # diagnóstico de la instalación
 ```
 
@@ -275,7 +276,8 @@ Guía paso a paso para EasyPanel en [docs/DEPLOY-EASYPANEL.md](docs/DEPLOY-EASYP
 
 ## Seguridad
 
-- Escucha en `127.0.0.1` por defecto; fuera de localhost exige `APP_PASSWORD`.
+- Escucha en `127.0.0.1` por defecto; fuera de localhost exige `APP_PASSWORD`, salvo que se active
+  explícitamente `PUBLIC_ACCESS=1` (sin login; úsalo solo con URLs privadas o para pruebas).
 - La API pública exige token Bearer; se puede rotar desde Ajustes o `POST /api/settings/rotate-token`.
 - El agente no escribe contraseñas salvo `ALLOW_AGENT_PASSWORDS=1` (o la opción en Ajustes); pide control manual para
   login/CAPTCHA/2FA. **No pegues contraseñas en el chat**: la interfaz detecta y oculta tokens que parecen secretos,
