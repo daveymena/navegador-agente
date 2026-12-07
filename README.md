@@ -100,7 +100,8 @@ Con **⛶ Ampliar** la pantalla del navegador ocupa toda la ventana (Esc para vo
    npm start
    ```
 
-   O abre `INICIAR-WINDOWS.cmd` (comprueba dependencias, arranca el servidor y abre el navegador).
+   O abre `INICIAR-WINDOWS.cmd` (comprueba dependencias, arranca el servidor y abre el navegador). Para reiniciar
+   sin cerrar la terminal usa `REINICIAR-WINDOWS.cmd`.
 4. Abre <http://127.0.0.1:3000>; Chrome se abre solo y verás la pantalla en vivo y el chat del asistente.
 5. La primera vez pulsa **Configurar IA**, pega tu clave y pulsa **Guardar y probar conexión**; la app verifica el
    proveedor y la guarda solo en este equipo para no pedirla otra vez. El token de la API se muestra en la consola y
@@ -232,7 +233,7 @@ Eventos en vivo: `GET /api/v1/events?token=...` (SSE): `state`, `frame`, `step`,
 ## Pruebas
 
 ```bash
-npm test        # 71 pruebas: unitarias + E2E con Chrome real, asistente, bucles y controles personalizados
+npm test        # 80 pruebas: unitarias + E2E con Chrome real, asistente, memoria, proveedores, bucles y controles personalizados
 npm run doctor  # diagnóstico de la instalación
 ```
 

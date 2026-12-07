@@ -1,4 +1,5 @@
 import { validateAction, describeAction, ActionError } from './actions.mjs';
+import { formatSkills } from './skills.mjs';
 
 export class AgentError extends Error {
   constructor(message, code = 'agent_error') {
@@ -295,6 +296,7 @@ export class BrowserAgent {
       const response = await this.ask(COORDINATOR_PROMPT, {
         tarea: task.text,
         memoria: task.continuation || null,
+        habilidades: formatSkills(task.text),
         pagina: compactObservation(observation)
       }, { maxTokens: 900 });
       const data = response.data || {};
@@ -412,6 +414,7 @@ export class BrowserAgent {
         const response = await this.ask(NAVIGATOR_PROMPT, {
           tarea: task.text,
           memoria: task.continuation ? { objetivo_original: task.continuation.objective, instruccion_anterior: task.continuation.browserTask } : null,
+          habilidades: formatSkills(task.text),
           plan: { resumen: plan.summary, pasos: plan.steps, exito: plan.success },
           observacion: formatObservation(observation),
           historial: history.slice(-8),

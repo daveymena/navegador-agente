@@ -88,7 +88,7 @@ const SKILLS = Object.freeze([
 
 export function selectSkills(task = '') {
   const text = String(task || '');
-  return SKILLS.filter(skill => !skill.triggers || skill.triggers.test(text));
+  return SKILLS.filter(skill => !skill.triggers || skill.triggers.length === 0 || skill.triggers.test(text));
 }
 
 export function formatSkills(task = '') {
