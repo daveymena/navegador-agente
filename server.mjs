@@ -12,7 +12,76 @@ import { compactMemory, memoryForPrompt, looksLikeFollowUp, resumePausedTask, re
 import { normalizeAction, ActionError } from './actions.mjs';
 import { demoFields, demoValues, demoControls, demoEvidence, validatePlan } from './planner-lab.mjs';
 
+import { crearVerificadorVentas, ventasOrigins, VENTAS_SESSION_MS } from './ventaspro-bridge.mjs';
+
 const config = loadConfig();
+const ventasSecret = config.ventasProEmbed ? process.env.VENTASPRO_BRIDGE_SECRET : undefined;
+const verificarVentas = crearVerificadorVentas(ventasSecret);
+const ventasSessions = new Map();
+let ventasActionRunning = false;
+const ventasNavigationOrigins = new Set([
+  'https://facebook.com', 'https://www.facebook.com', 'https://m.facebook.com',
+  'https://business.facebook.com', 'https://adsmanager.facebook.com',
+  ...ventasOrigins,
+  ...String(process.env.VENTASPRO_ATLAS_ORIGINS || '').split(',').map(s => s.trim()).filter(s => /^https:\/\/(?:[a-z0-9-]+\.)+[a-z]{2,}$/i.test(s)),
+]);
+
+function ventasCookie(req) {
+  const token = String(req.headers.cookie || '').match(/(?:^|;\s*)__Host-ventas_nav=([0-9a-f]{64})(?:;|$)/)?.[1];
+  return token && ventasSessions.get(token) > Date.now() ? token : null;
+}
+
+async function ventasBridge(req, res, pathname) {
+  if (req.method !== 'POST') return fail(res, 405, 'Método no permitido.');
+  if (pathname === '/api/ventaspro/session') {
+    if (!ventasOrigins.has(req.headers.origin) || !secureCookie(req)) return fail(res, 403, 'Origen no permitido.');
+    res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Vary', 'Origin');
+    if (req.headers['content-type'] !== 'text/plain;charset=UTF-8') return fail(res, 415, 'Formato no permitido.');
+    const ticket = await readBody(req, 8192);
+    if (!verificarVentas(ticket?.ticket, 'session')) return fail(res, 401, 'Acceso de VentasPro no disponible.');
+    const now = Date.now();
+    for (const [token, exp] of ventasSessions) if (exp <= now) ventasSessions.delete(token);
+    const token = ventasCookie(req) || crypto.randomBytes(32).toString('hex');
+    if (ventasSessions.size >= 64 && !ventasSessions.has(token)) return fail(res, 429, 'Demasiadas sesiones de navegador.');
+    ventasSessions.set(token, now + VENTAS_SESSION_MS);
+    res.setHeader('Set-Cookie', '__Host-ventas_nav=' + token + '; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=' + (VENTAS_SESSION_MS / 1000));
+    return json(res, 200, { ok: true });
+  }
+  if (pathname !== '/api/ventaspro/control' || req.headers.origin) return fail(res, 404, 'Ruta desconocida.');
+  const input = await readBody(req, 8192);
+  const grant = verificarVentas(input?.ticket, 'control');
+  if (!grant) return fail(res, 401, 'Acceso de Atlas no disponible.');
+  const { accion, url, deltaY } = grant.command ?? {};
+  if (!['ir', 'ver', 'scroll', 'captura'].includes(accion)) return fail(res, 403, 'Esta acción no está habilitada desde Atlas.');
+  if (ventasActionRunning || state.mode !== 'agent' || state.activeTaskId) {
+    return fail(res, 409, 'El navegador está en control manual o ejecutando otra tarea.');
+  }
+  ventasActionRunning = true;
+  try {
+    await startBrowser();
+    let result;
+    if (accion === 'ir') {
+      if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) return fail(res, 400, 'Se necesita una URL web completa.');
+      const target = new URL(url);
+      if (!ventasNavigationOrigins.has(target.origin)) return fail(res, 403, 'Atlas solo abre sitios habilitados en esta integración.');
+      if (target.username || target.password) return fail(res, 400, 'No pongas credenciales en un enlace.');
+      result = await browser.act({ type: 'goto', url: target.href });
+    } else if (accion === 'scroll') {
+      await browser.act({ type: 'scroll', deltaY: Math.max(-1600, Math.min(1600, Number(deltaY) || 400)) });
+    }
+    syncBrowserState();
+    if (accion === 'ver') {
+      const o = await browser.observe({ maxElements: 32, maxText: 1800 });
+      result = { url: o.url, title: o.title, text: o.text, elements: o.elements
+        .filter(e => !e.hidden && e.type !== 'password')
+        .map(e => ({ label: String(e.name || e.label || e.placeholder || '').slice(0, 120), tag: e.tag })) };
+    }
+    await captureFrame();
+    return json(res, 200, { ok: true, result: result ? { url: result.url, title: result.title, text: result.text, elements: result.elements } : null });
+  } finally { ventasActionRunning = false; queueMicrotask(worker); }
+}
 ensureApiToken(config);
 const sessionToken = crypto.randomBytes(32).toString('hex');
 const publicDir = config.publicDir;
@@ -231,7 +300,7 @@ function cancelTask(task) {
 }
 
 async function worker() {
-  if (workerBusy || closed) return;
+  if (workerBusy || closed || ventasActionRunning) return;
   workerBusy = true;
   try {
     while (true) {
@@ -849,10 +918,11 @@ function openapiDocument() {
 
 // ---------------------------------------------------------------- rutas internas
 
-async function internalRoutes(req, res, url) {
+async function internalRoutes(req, res, url, embedToken = null) {
   const pathname = url.pathname;
-  if (req.method === 'GET' && pathname === '/api/state') return json(res, 200, publicState({ includeToken: true }));
-  if (req.method === 'GET' && pathname === '/api/events') return sse(req, res, true);
+  if (req.method === 'GET' && pathname === '/api/state') return json(res, 200, publicState({ includeToken: !embedToken }));
+  if (req.method === 'GET' && pathname === '/api/events') return sse(req, res, !embedToken, embedToken);
+  if (embedToken && (pathname.startsWith('/api/settings') || pathname === '/api/history/clear')) return fail(res, 403, 'Disponible solo en el panel independiente.');
 
   if (req.method === 'POST' && pathname === '/api/settings') {
     const input = await readBody(req);
@@ -898,7 +968,7 @@ async function internalRoutes(req, res, url) {
     state.memory = null;
     state.steps = [];
     state.activeTaskId = null;
-    emit('state', publicState({ includeToken: true }));
+    broadcastState();
     persistSoon();
     return json(res, 200, { ok: true });
   }
@@ -908,6 +978,7 @@ async function internalRoutes(req, res, url) {
     return json(res, 200, { url: info.url, title: info.title, tabs: info.tabs });
   }
   if (req.method === 'POST' && pathname === '/api/control') {
+    if (ventasActionRunning) return fail(res, 409, 'Atlas está terminando un paso; espera un momento para tomar el control.');
     const input = await readBody(req);
     if (!['agent', 'manual'].includes(input.mode)) return fail(res, 400, 'Modo inválido.');
     control.setMode(input.mode);
@@ -919,6 +990,7 @@ async function internalRoutes(req, res, url) {
     return json(res, 200, { observation });
   }
   if (req.method === 'POST' && pathname === '/api/browser/navigate') {
+    if (ventasActionRunning) return fail(res, 409, 'Atlas está terminando un paso.');
     const input = await readBody(req);
     await startBrowser();
     let result;
@@ -946,6 +1018,7 @@ async function internalRoutes(req, res, url) {
     return json(res, 200, result);
   }
   if (req.method === 'POST' && pathname === '/api/browser/tab') {
+    if (ventasActionRunning) return fail(res, 409, 'Atlas está terminando un paso.');
     const input = await readBody(req);
     await startBrowser();
     const result = await browser.act({ type: 'tab', op: String(input.op || 'list'), id: input.id, url: input.url });
@@ -1115,7 +1188,7 @@ async function apiRoutes(req, res, url) {
 
 // ---------------------------------------------------------------- SSE
 
-function sse(req, res, includeToken) {
+function sse(req, res, includeToken, embedToken = null) {
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
     'Cache-Control': 'no-cache, no-transform',
@@ -1124,6 +1197,10 @@ function sse(req, res, includeToken) {
     ...(includeToken ? {} : corsHeaders())
   });
   clients.set(res, includeToken);
+  const expiryCheck = embedToken ? setInterval(() => {
+    if (!(ventasSessions.get(embedToken) > Date.now())) res.end();
+  }, 15_000).unref() : null;
+  res.once('close', () => { if (expiryCheck) clearInterval(expiryCheck); });
   sendEvent(res, 'state', publicState({ includeToken }));
   if (frame) sendEvent(res, 'frame', frame);
   ensureStreaming().then(() => primeFrame()).catch(() => {});
@@ -1242,6 +1319,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && pathname === '/healthz') {
       return json(res, 200, { ok: true, version: VERSION });
     }
+    if (pathname.startsWith('/api/ventaspro/')) return await ventasBridge(req, res, pathname);
     if (pathname.startsWith('/api/v1/')) {
       return await apiRoutes(req, res, url);
     }
@@ -1270,12 +1348,13 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && serveStatic(res, pathname)) return;
 
-    if (!sessionAuthorized(req)) {
+    const embedToken = ventasCookie(req);
+    if (!embedToken && !sessionAuthorized(req)) {
       return fail(res, 401, 'Debes iniciar sesión.');
     }
     if (pathname.startsWith('/api/')) {
       if (!['GET', 'POST'].includes(req.method)) return fail(res, 405, 'Método no permitido.');
-      return await internalRoutes(req, res, url);
+      return await internalRoutes(req, res, url, embedToken);
     }
     return fail(res, 404, 'Ruta desconocida.');
   } catch (error) {

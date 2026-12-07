@@ -1,3 +1,4 @@
+if (window.parent !== window && new URLSearchParams(location.search).get("ventaspro") === "monitor") document.documentElement.dataset.ventasproMonitor = "";
 const byId = id => document.getElementById(id);
 const $ = selector => document.querySelector(selector);
 
