@@ -234,7 +234,7 @@ Eventos en vivo: `GET /api/v1/events?token=...` (SSE): `state`, `frame`, `step`,
 ## Pruebas
 
 ```bash
-npm test        # 82 pruebas: unitarias + E2E con Chrome real, asistente, memoria, proveedores, bucles y controles personalizados
+npm test        # 83 pruebas: unitarias + E2E con Chrome real, asistente, memoria, proveedores, bucles y controles personalizados
 npm run doctor  # diagnóstico de la instalación
 ```
 

@@ -119,6 +119,16 @@ export function explicitProductUrl(text) {
   return match ? match[1].replace(/[.,;)}\]]+$/, '') : null;
 }
 
+/** Normaliza una URL para detectar bucles aunque cambien query/hash o redirects. */
+function loopUrlKey(value) {
+  try {
+    const url = new URL(String(value || ''));
+    return url.origin + url.pathname;
+  } catch {
+    return String(value || '').slice(0, 300);
+  }
+}
+
 /** Huella del estado visible de la página para detectar que el agente no avanza. */
 function observationFingerprint(observation) {
   if (!observation) return '';
@@ -126,12 +136,28 @@ function observationFingerprint(observation) {
     .map(element => element.ref + ':' + (element.value ?? '') + ':' + (element.checked ?? ''))
     .join('|');
   return [
-    observation.url,
+    loopUrlKey(observation.url),
     observation.title,
     observation.scroll?.y,
     (observation.text || '').slice(0, 1500),
     values
   ].join('~');
+}
+
+/** Firma normalizada de una acción, sin datos volátiles de la página. */
+function loopActionKey(action) {
+  const url = ['goto', 'navigate'].includes(action.type) ? loopUrlKey(action.url) : String(action.url || '');
+  return JSON.stringify([
+    action.type,
+    action.ref || action.selector || action.text || '',
+    action.value || '',
+    url,
+    action.key || '',
+    action.op || '',
+    action.id || '',
+    action.toRef || action.toText || '',
+    action.query || ''
+  ]);
 }
 
 /** Detecta ciclos cortos A,B,A,B (o A,B,C,A,B,C) en las últimas acciones. */
@@ -379,6 +405,8 @@ export class BrowserAgent {
     let lastSignature = '';
     let lastFingerprint = observationFingerprint(observation);
     let noProgress = 0;
+    const actionCounts = new Map();
+    const visitedUrls = new Map();
     const deadline = Date.now() + (this.config.limits.taskTimeoutMs || 900000);
 
     for (let stepNumber = 1; stepNumber <= maxSteps; stepNumber++) {
@@ -496,7 +524,22 @@ export class BrowserAgent {
         continue;
       }
 
-      const signature = [action.type, action.ref || action.selector || action.text || '', action.value || '', action.url || '', action.key || '', action.op || '', action.id || ''].join('|');
+      const actionKey = loopActionKey(action);
+      const attempts = (actionCounts.get(actionKey) || 0) + 1;
+      actionCounts.set(actionKey, attempts);
+      const guardable = !['wait', 'scroll', 'press', 'extract', 'observe'].includes(action.type);
+      if (guardable && attempts >= 3) {
+        throw new AgentError('El agente intentó la misma acción ' + attempts + ' veces sin avanzar (' + describeAction(action) + '). ' + notesSummary(notes), 'loop');
+      }
+      if (['goto', 'navigate'].includes(action.type)) {
+        const urlKey = loopUrlKey(action.url);
+        const visits = (visitedUrls.get(urlKey) || 0) + 1;
+        visitedUrls.set(urlKey, visits);
+        if (visits >= 4) {
+          throw new AgentError('El agente volvió ' + visits + ' veces a la misma página sin avanzar (' + urlKey + '). ' + notesSummary(notes), 'loop');
+        }
+      }
+      const signature = actionKey;
       // Una secuencia de acciones solo es un ciclo si la página continúa en el mismo estado.
       // Ir a otra URL o abrir un menú puede repetir tipos de acción de forma legítima.
       const stateSignature = signature + '|' + fingerprint;
