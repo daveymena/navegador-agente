@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { PROVIDERS, providerId, publicProfiles } from './providers.mjs';
 
 export const VERSION = '1.0.0';
 
@@ -51,6 +52,7 @@ export function loadConfig(env = process.env) {
   const navTimeout = int(env.NAV_TIMEOUT, 45000, { min: 2000, max: 180000 });
   const persistLlmKey = bool(env.PERSIST_LLM_KEY, true);
   const llmConfigFile = path.join(dataDir, 'llm.json');
+  const llmProfilesFile = path.join(dataDir, 'llm-profiles.json');
   let storedLlm = {};
   if (persistLlmKey) {
     try {
@@ -58,9 +60,22 @@ export function loadConfig(env = process.env) {
       if (parsed && typeof parsed === 'object') storedLlm = parsed;
     } catch {}
   }
-  const apiKey = String(env.LLM_API_KEY || env.DEEPSEEK_API_KEY || storedLlm.apiKey || '').slice(0, 500);
-  const baseUrl = String(env.LLM_BASE_URL || env.DEEPSEEK_BASE_URL || storedLlm.baseUrl || 'https://api.deepseek.com');
-  const model = String(env.LLM_MODEL || env.DEEPSEEK_MODEL || storedLlm.model || 'deepseek-chat');
+  let savedProfiles = {};
+  if (persistLlmKey) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(llmProfilesFile, 'utf8'));
+      if (parsed && typeof parsed === 'object') savedProfiles = parsed;
+    } catch {}
+  }
+  const legacyUrl = String(storedLlm.baseUrl || PROVIDERS.deepseek.baseUrl);
+  const legacyId = providerId(legacyUrl);
+  const profiles = { ...(savedProfiles.providers || {}) };
+  if (storedLlm.apiKey && !profiles[legacyId]) profiles[legacyId] = storedLlm;
+  const activeId = PROVIDERS[savedProfiles.active] ? savedProfiles.active : legacyId;
+  const active = profiles[activeId] || PROVIDERS[activeId];
+  const apiKey = String(env.LLM_API_KEY || env.DEEPSEEK_API_KEY || active.apiKey || '').slice(0, 500);
+  const baseUrl = String(env.LLM_BASE_URL || env.DEEPSEEK_BASE_URL || active.baseUrl || PROVIDERS.deepseek.baseUrl);
+  const model = String(env.LLM_MODEL || env.DEEPSEEK_MODEL || active.model || PROVIDERS.deepseek.model);
   const tokenFile = path.join(dataDir, 'api-token.txt');
   const dialogPolicy = String(env.DIALOG_POLICY || 'accept').toLowerCase() === 'dismiss' ? 'dismiss' : 'accept';
 
@@ -80,6 +95,8 @@ export function loadConfig(env = process.env) {
     stateFile: path.join(dataDir, 'state.json'),
     tokenFile,
     llmConfigFile,
+    llmProfilesFile,
+    llmProfiles: profiles,
     persistLlmKey,
     uploadDir: path.resolve(env.UPLOAD_DIR || path.join(dataDir, 'uploads')),
     downloadDir: path.resolve(env.DOWNLOAD_DIR || path.join(dataDir, 'downloads')),
@@ -93,10 +110,11 @@ export function loadConfig(env = process.env) {
     apiToken: String(env.AGENT_API_TOKEN || env.PUBLIC_API_TOKEN || '') || readTokenFile(tokenFile),
     corsOrigin: String(env.API_CORS_ORIGIN || ''),
     llm: {
-      apiKey: apiKey || storedLlm.apiKey || '',
+      id: providerId(baseUrl),
+      apiKey,
       baseUrl,
       model,
-      provider: /deepseek/i.test(baseUrl) ? 'deepseek' : 'openai-compatible'
+      provider: PROVIDERS[providerId(baseUrl)].name
     },
     chrome: {
       channel: String(env.CHROME_CHANNEL || (process.platform === 'win32' ? 'chrome' : 'chromium')),
@@ -151,8 +169,10 @@ export function rotateApiToken(config) {
 export function providerInfo(config) {
   return {
     name: config.llm.provider,
+    id: config.llm.id,
     baseUrl: config.llm.baseUrl,
     model: config.llm.model,
-    configured: Boolean(config.llm.apiKey)
+    configured: Boolean(config.llm.apiKey),
+    profiles: publicProfiles(config.llmProfiles)
   };
 }

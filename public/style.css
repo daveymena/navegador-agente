@@ -829,6 +829,8 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 }
 .chat-heading h2 { font-size: 15px; color: #f1f5fa; margin: 0; }
 .chat-heading p { font-size: 10px; color: #91a0b3; margin: 4px 0 0; }
+.memory-status { display: block; color: #b9d9a4; font-size: 10px; max-width: 310px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 4px; }
+.memory-status[hidden] { display: none; }
 .green-dot { width: 5px; height: 5px; vertical-align: 2px; margin-right: 4px; }
 .chat-more { color: #a8b6c8; border: 0; background: transparent; font-size: 25px; line-height: 1; }
 .team-strip {

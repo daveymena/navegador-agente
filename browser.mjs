@@ -526,6 +526,28 @@ export class BrowserController {
           summary = 'Navegó a ' + url;
           break;
         }
+        case 'search': {
+          const query = String(action.query || action.text || '').trim().slice(0, 500);
+          const url = 'https://html.duckduckgo.com/html/?q=' + encodeURIComponent(query);
+          await page.goto(normalizeUrl(url, this.config, { search: false }), { waitUntil: 'domcontentloaded', timeout: navTimeout });
+          await this.waitSettled();
+          const results = await page.locator('.result').evaluateAll(nodes => nodes.slice(0, 12).map(node => {
+            const link = node.querySelector('.result__a, a.result__url, h2 a');
+            const snippet = node.querySelector('.result__snippet');
+            const href = link?.href || '';
+            return {
+              title: String(link?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 220),
+              url: href,
+              snippet: String(snippet?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 500)
+            };
+          }).filter(result => result.title && /^https?:\/\//i.test(result.url)));
+          const fallbackText = results.length ? '' : String(await page.locator('body').innerText().catch(() => '')).trim().slice(0, 5000);
+          extract = { what: 'search_results', value: { query, results, fallbackText, source: page.url() } };
+          summary = results.length
+            ? 'Investigó la web y encontró ' + results.length + ' resultados para «' + query.slice(0, 90) + '»'
+            : 'Abrió la búsqueda para «' + query.slice(0, 90) + '»; revisaré el contenido disponible';
+          break;
+        }
         case 'click':
         case 'dblclick': {
           const locator = await this.locatorFor(targetOf(action), { timeout });
@@ -536,6 +558,19 @@ export class BrowserController {
           else await locator.click(options);
           await this.waitSettled();
           summary = (type === 'dblclick' ? 'Doble clic en ' : 'Clic en ') + (action.ref ? '[' + action.ref + ']' : action.text ? '«' + action.text + '»' : action.selector || 'el elemento');
+          break;
+        }
+        case 'drag': {
+          const source = await this.locatorFor(targetOf(action), { timeout });
+          const destination = await this.locatorFor({
+            ref: action.toRef,
+            selector: action.toSelector,
+            text: action.toText,
+            role: action.toRole
+          }, { timeout });
+          await source.dragTo(destination, { timeout });
+          await this.waitSettled();
+          summary = 'Arrastró el elemento hasta el destino indicado';
           break;
         }
         case 'fill': {
@@ -775,6 +810,7 @@ export class BrowserController {
           try {
             response = await fetch(url, {
               headers: { 'User-Agent': 'NavegadorAgente/1.0', Accept: 'image/*,*/*;q=0.8' },
+              redirect: 'error',
               signal: AbortSignal.timeout(20000)
             });
           } catch (error) {
@@ -840,6 +876,80 @@ export class BrowserController {
               return result;
             }, Math.min(limit, 60));
             extract = { what, value: images };
+          } else if (['forms', 'diagnostics', 'outline'].includes(what)) {
+            const frameList = what === 'forms' ? this.page.frames().slice(0, 8) : [frame];
+            const reports = [];
+            for (const pageFrame of frameList) {
+              try {
+                const report = await pageFrame.evaluate(kind => {
+                  const clean = value => String(value || '').replace(/\s+/g, ' ').trim().slice(0, 260);
+                  const visible = el => {
+                    const rect = el.getBoundingClientRect();
+                    const style = getComputedStyle(el);
+                    return rect.width > 1 && rect.height > 1 && style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity) !== 0;
+                  };
+                  const forms = [...document.forms].slice(0, 30).map((form, index) => ({
+                    index,
+                    name: clean(form.getAttribute('aria-label') || form.name || form.id || 'Formulario ' + (index + 1)),
+                    action: form.action || location.href,
+                    method: String(form.method || 'get').toUpperCase(),
+                    fields: [...form.elements].filter(el => el instanceof HTMLElement && !['button', 'submit', 'reset'].includes(String(el.type || '').toLowerCase()))
+                      .slice(0, 80).map(el => {
+                        const type = String(el.type || el.tagName).toLowerCase();
+                        const label = clean(el.labels?.[0]?.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.name || el.id);
+                        const secret = ['password', 'file', 'hidden'].includes(type);
+                        return {
+                          label,
+                          name: clean(el.name || el.id),
+                          type,
+                          required: Boolean(el.required || el.getAttribute('aria-required') === 'true'),
+                          disabled: Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true'),
+                          readOnly: Boolean(el.readOnly || el.getAttribute('aria-readonly') === 'true'),
+                          visible: visible(el),
+                          valid: typeof el.checkValidity === 'function' ? el.checkValidity() : null,
+                          validationMessage: clean(el.validationMessage),
+                          value: secret ? '' : clean(el.value),
+                          options: el.tagName === 'SELECT' ? [...el.options].slice(0, 40).map(option => ({
+                            label: clean(option.label || option.textContent), value: option.value, selected: option.selected, disabled: option.disabled
+                          })) : undefined
+                        };
+                      }),
+                    submitButtons: [...form.querySelectorAll('button[type="submit"], input[type="submit"], button:not([type])')].slice(0, 20).map(button => ({
+                      label: clean(button.innerText || button.value || button.getAttribute('aria-label')),
+                      disabled: Boolean(button.disabled || button.getAttribute('aria-disabled') === 'true')
+                    }))
+                  }));
+                  const headings = [...document.querySelectorAll('h1,h2,h3,[role="heading"]')].filter(visible).slice(0, 60).map(el => ({
+                    level: Number(el.getAttribute('aria-level') || el.tagName.slice(1)) || null,
+                    text: clean(el.innerText || el.textContent)
+                  })).filter(item => item.text);
+                  if (kind === 'outline') return { headings, landmarks: [...document.querySelectorAll('main,nav,header,footer,[role="main"],[role="navigation"],[role="dialog"]')].filter(visible).slice(0, 30).map(el => ({
+                    role: clean(el.getAttribute('role') || el.tagName.toLowerCase()), name: clean(el.getAttribute('aria-label') || el.getAttribute('aria-labelledby') || el.innerText).slice(0, 120)
+                  })) };
+                  const alerts = [...document.querySelectorAll('[role="alert"],[role="status"],[aria-live="assertive"],[data-testid*="error" i],.error,.field-error')]
+                    .filter(visible).slice(0, 40).map(el => clean(el.innerText || el.textContent)).filter(Boolean);
+                  const invalidFields = [...document.querySelectorAll('input,textarea,select,[aria-invalid="true"]')]
+                    .filter(el => el.getAttribute('aria-invalid') === 'true' || (typeof el.checkValidity === 'function' && !el.checkValidity()))
+                    .slice(0, 40).map(el => ({ label: clean(el.labels?.[0]?.innerText || el.getAttribute('aria-label') || el.placeholder || el.name), message: clean(el.validationMessage || el.getAttribute('aria-description')) }));
+                  return {
+                    url: location.href,
+                    title: document.title,
+                    readyState: document.readyState,
+                    headings,
+                    alerts,
+                    invalidFields,
+                    forms,
+                    disabledButtons: [...document.querySelectorAll('button:disabled,[role="button"][aria-disabled="true"]')].filter(visible).slice(0, 30).map(el => clean(el.innerText || el.getAttribute('aria-label'))),
+                    text: kind === 'diagnostics' ? clean(document.body?.innerText).slice(0, 2500) : undefined,
+                    scroll: kind === 'diagnostics' ? { y: Math.round(scrollY), height: document.documentElement.scrollHeight, viewport: innerHeight } : undefined
+                  };
+                }, what);
+                reports.push({ frameUrl: pageFrame.url(), ...report });
+              } catch (error) {
+                reports.push({ frameUrl: pageFrame.url(), error: String(error.message || error).slice(0, 180) });
+              }
+            }
+            extract = { what, value: what === 'forms' ? reports : reports[0] };
           } else if (what === 'html') {
             extract = {
               what,

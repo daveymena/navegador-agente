@@ -3,10 +3,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { loadConfig, ensureApiToken, rotateApiToken, providerInfo, VERSION } from './config.mjs';
+import { PROVIDERS, providerId } from './providers.mjs';
 import { BrowserController, BrowserError, normalizeUrl } from './browser.mjs';
 import { createLLM, LLMError } from './llm.mjs';
 import { BrowserAgent, AgentError } from './agent.mjs';
 import { Assistant, buildConversation, summarizePage } from './assistant.mjs';
+import { compactMemory, memoryForPrompt, looksLikeFollowUp, resumePausedTask, recoverMemoryFromTasks } from './memory.mjs';
 import { normalizeAction, ActionError } from './actions.mjs';
 import { demoFields, demoValues, demoControls, demoEvidence, validatePlan } from './planner-lab.mjs';
 
@@ -24,10 +26,13 @@ function loadStoredState() {
     const tasks = Array.isArray(raw.tasks) ? raw.tasks : [];
     return {
       messages: Array.isArray(raw.messages) ? raw.messages.slice(-80) : [],
-      tasks: tasks.map(task => task.status === 'running' ? { ...task, status: 'interrupted' } : task).slice(-30)
+      tasks: tasks.map(task => task.status === 'running' ? { ...task, status: 'interrupted' } : task).slice(-30),
+      memory: raw.memory && typeof raw.memory === 'object'
+        ? { ...raw.memory, status: tasks.some(task => task.id === raw.memory.taskId && task.status === 'running') ? 'interrupted' : raw.memory.status }
+        : null
     };
   } catch {
-    return { messages: [], tasks: [] };
+    return { messages: [], tasks: [], memory: null };
   }
 }
 
@@ -36,6 +41,7 @@ const state = {
   mode: 'agent',
   messages: stored.messages,
   tasks: stored.tasks,
+  memory: stored.memory || recoverMemoryFromTasks(stored.tasks),
   steps: [],
   activeTaskId: null
 };
@@ -45,6 +51,7 @@ let frame = null;
 const clients = new Map();
 let activeTask = null;
 let activeAbort = null;
+let activeBrowserInput = null;
 let workerBusy = false;
 let persistTimer = null;
 let persistChain = Promise.resolve();
@@ -122,7 +129,7 @@ function changed() {
 function persistSoon() {
   clearTimeout(persistTimer);
   persistTimer = setTimeout(() => {
-    const payload = JSON.stringify({ messages: state.messages.slice(-80), tasks: state.tasks.slice(-30) }, null, 2);
+    const payload = JSON.stringify({ messages: state.messages.slice(-80), tasks: state.tasks.slice(-30), memory: state.memory }, null, 2);
     persistChain = persistChain.then(async () => {
       await fs.promises.mkdir(config.dataDir, { recursive: true });
       await fs.promises.writeFile(config.stateFile + '.tmp', payload);
@@ -156,6 +163,7 @@ function publicState({ includeToken = false } = {}) {
     startUrl: config.startUrl,
     ...(includeToken ? { apiToken: config.apiToken } : {}),
     activeTaskId: state.activeTaskId,
+    memory: state.memory ? { objective: state.memory.objective, url: state.memory.url, status: state.memory.status, updatedAt: state.memory.updatedAt } : null,
     limits: {
       maxSteps: config.limits.maxSteps,
       actionTimeout: config.limits.actionTimeout,
@@ -262,7 +270,9 @@ async function worker() {
         if (task.status === 'running') task.status = task.cancelled ? 'cancelled' : 'failed';
         activeTask = null;
         activeAbort = null;
+        activeBrowserInput = null;
         state.activeTaskId = null;
+        if (state.memory?.taskId === task.id) state.memory.status = task.status;
         if (state.mode === 'manual') {
           state.mode = 'agent';
           message('Sistema', 'Tarea terminada. El control vuelve al agente.', 'Sistema', 'info');
@@ -281,10 +291,23 @@ async function worker() {
 function enqueueTask({ text, startUrl = null, demo = false, useAI = false, maxSteps = null, assistant = false }) {
   const clean = String(text || '').trim().slice(0, 2000);
   if (!clean) throw Object.assign(new Error('Escribe una tarea.'), { status: 400 });
+  if (assistant && activeTask && state.mode === 'manual' && !activeTask.cancelled && activeBrowserInput) {
+    state.memory = resumePausedTask(activeTask, activeBrowserInput, clean, state.memory);
+    message('user', clean, 'Usuario', 'user');
+    message('Sistema', 'Instrucción añadida a la tarea activa. Continúo desde el formulario actual.', 'Sistema', 'resume');
+    control.setMode('agent');
+    emitTask(activeTask);
+    changed();
+    return activeTask;
+  }
   if (activeTask && state.mode === 'manual' && !activeTask.cancelled) {
     const paused = activeTask;
     cancelTask(paused);
     message('Sistema', 'La tarea anterior estaba pausada esperando control manual; la cancelé para atender tu nuevo mensaje. Pulsa «Devolver al agente» si quieres reanudar una tarea pausada en el futuro.', 'Sistema', 'info');
+  }
+  if (assistant && activeTask && state.mode === 'agent' && activeBrowserInput && !activeTask.cancelled && looksLikeFollowUp(clean)) {
+    cancelTask(activeTask);
+    message('Sistema', 'Detuve la acción en curso para incorporar tu corrección. Retomaré desde el último paso guardado.', 'Sistema', 'resume');
   }
   if (demo && useAI && !llm.configured) throw Object.assign(new Error('Configura una clave de API para usar el planificador con IA.'), { status: 400 });
   if ((!demo || assistant) && !llm.configured) throw Object.assign(new Error('Solo falta la clave API: pégala en Ajustes. La demo local funciona sin clave.'), { status: 400 });
@@ -338,9 +361,14 @@ async function runAgentTask(task, signal) {
     signal,
     control,
     onMessage: item => message('agent', item.text, item.actor || 'Navegador', item.kind || 'info'),
-    onStep: entry => addStep(entry)
+    onStep: entry => addStep(entry),
+    onCheckpoint: checkpoint => {
+      state.memory = compactMemory({ taskId: task.id, objective: task.text, browserTask: activeBrowserInput?.text || task.text, checkpoint, status: checkpoint.status });
+      changed();
+    }
   });
-  const result = await agent.run({ text: task.text, startUrl: task.startUrl, maxSteps: task.maxSteps || config.limits.maxSteps });
+  activeBrowserInput = { text: task.text, startUrl: task.startUrl, maxSteps: task.maxSteps || config.limits.maxSteps };
+  const result = await agent.run(activeBrowserInput);
   task.result = { success: true, summary: result.summary, evidence: result.evidence || '' };
   message('Sistema', 'Resultado: ' + result.summary + (result.evidence ? ' · Evidencia: ' + result.evidence : ''), 'Sistema', 'done');
   emitTask(task);
@@ -360,6 +388,7 @@ async function runAssistantTask(task, signal) {
     text: task.text,
     history,
     page,
+    memory: memoryForPrompt(state.memory),
     datetime: new Date().toLocaleString('es-CO', { dateStyle: 'full', timeStyle: 'short' })
   });
   task.mode = decision.action;
@@ -374,6 +403,13 @@ async function runAssistantTask(task, signal) {
   }
 
   message('agent', decision.ack || 'Entendido, lo hago en el navegador.', 'Asistente', 'chat');
+  const previousMemory = state.memory;
+  const continuing = previousMemory && (decision.continue === true || (decision.continue !== false && looksLikeFollowUp(task.text)));
+  const continuation = continuing ? previousMemory : null;
+  task.browserTask = decision.task;
+  if (continuation) task.continuedFrom = continuation.taskId;
+  state.memory = compactMemory({ taskId: task.id, objective: task.text, browserTask: decision.task, checkpoint: continuation || {}, status: 'running' });
+  changed();
   const browserAgent = new BrowserAgent({
     browser,
     llm,
@@ -381,11 +417,16 @@ async function runAssistantTask(task, signal) {
     signal,
     control,
     onMessage: item => message('agent', item.text, item.actor || 'Navegador', item.kind || 'info'),
-    onStep: entry => addStep(entry)
+    onStep: entry => addStep(entry),
+    onCheckpoint: checkpoint => {
+      state.memory = compactMemory({ taskId: task.id, objective: continuation?.objective || task.text, browserTask: activeBrowserInput?.text || decision.task, checkpoint, status: checkpoint.status });
+      changed();
+    }
   });
   let result;
   try {
-    result = await browserAgent.run({ text: decision.task, maxSteps: task.maxSteps || Math.max(config.limits.maxSteps, 90) });
+    activeBrowserInput = { text: decision.task, continuation, maxSteps: task.maxSteps || Math.max(config.limits.maxSteps, 90) };
+    result = await browserAgent.run(activeBrowserInput);
   } catch (error) {
     message('agent', 'No pude completar la acción: ' + (error.message || 'error desconocido'), 'Asistente', 'error');
     throw error;
@@ -633,7 +674,20 @@ async function readUploadedFile(req) {
 
 function applySettings(input = {}) {
   let restartRequired = false;
-  const patch = {};
+  const targetId = input.llmProvider === undefined ? config.llm.id : String(input.llmProvider);
+  if (!PROVIDERS[targetId]) throw Object.assign(new Error('Proveedor de IA no reconocido.'), { status: 400 });
+  config.llmProfiles[config.llm.id] = {
+    apiKey: config.llm.apiKey, baseUrl: config.llm.baseUrl, model: config.llm.model
+  };
+  const selected = config.llmProfiles[targetId] || PROVIDERS[targetId];
+  if (targetId === 'custom' && !selected.baseUrl && !input.llmBaseUrl) {
+    throw Object.assign(new Error('Indica la URL del proveedor personalizado.'), { status: 400 });
+  }
+  const patch = {
+    apiKey: selected.apiKey || (targetId === 'ollama' ? 'ollama' : ''),
+    baseUrl: selected.baseUrl || PROVIDERS.deepseek.baseUrl,
+    model: selected.model || PROVIDERS.deepseek.model
+  };
   if (typeof input.llmApiKey === 'string' && input.llmApiKey.trim()) patch.apiKey = input.llmApiKey.trim();
   if (typeof input.apiKey === 'string' && input.apiKey.trim()) patch.apiKey = input.apiKey.trim();
   if (input.clearKey === true) patch.apiKey = '';
@@ -644,17 +698,27 @@ function applySettings(input = {}) {
     } catch {
       throw Object.assign(new Error('La URL del proveedor no es válida.'), { status: 400 });
     }
-    if (!['http:', 'https:'].includes(value.protocol)) throw Object.assign(new Error('El proveedor debe usar HTTP o HTTPS.'), { status: 400 });
+    if (value.protocol !== 'https:' && !(value.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(value.hostname))) {
+      throw Object.assign(new Error('La URL del proveedor debe usar HTTPS, salvo Ollama local.'), { status: 400 });
+    }
+    if (targetId !== 'custom' && input.llmBaseUrl.trim().replace(/\/+$/, '') !== PROVIDERS[targetId].baseUrl) {
+      throw Object.assign(new Error('Selecciona «Otro compatible con OpenAI» para usar una dirección distinta.'), { status: 400 });
+    }
     patch.baseUrl = input.llmBaseUrl.trim();
   }
   if (typeof input.llmModel === 'string' && input.llmModel.trim()) patch.model = input.llmModel.trim().slice(0, 120);
   llm.setConfig(patch);
-  config.llm.apiKey = llm.configured ? (patch.apiKey !== undefined ? patch.apiKey : config.llm.apiKey) : '';
-  if (patch.baseUrl) config.llm.baseUrl = patch.baseUrl;
-  if (patch.model) config.llm.model = patch.model;
-  config.llm.provider = /deepseek/i.test(config.llm.baseUrl) ? 'deepseek' : 'openai-compatible';
-  if (config.persistLlmKey && (patch.apiKey !== undefined || patch.baseUrl || patch.model)) {
+  config.llm.apiKey = patch.apiKey;
+  config.llm.baseUrl = patch.baseUrl;
+  config.llm.model = patch.model;
+  config.llm.id = targetId === 'custom' ? 'custom' : providerId(patch.baseUrl);
+  config.llm.provider = PROVIDERS[config.llm.id].name;
+  config.llmProfiles[config.llm.id] = { apiKey: patch.apiKey, baseUrl: patch.baseUrl, model: patch.model };
+  if (config.persistLlmKey) {
     try {
+      fs.writeFileSync(config.llmProfilesFile, JSON.stringify({
+        active: config.llm.id, providers: config.llmProfiles
+      }, null, 2), { mode: 0o600 });
       if (config.llm.apiKey) {
         fs.writeFileSync(config.llmConfigFile, JSON.stringify({
           apiKey: config.llm.apiKey,
@@ -829,6 +893,7 @@ async function internalRoutes(req, res, url) {
     }
     state.messages = [];
     state.tasks = [];
+    state.memory = null;
     state.steps = [];
     state.activeTaskId = null;
     emit('state', publicState({ includeToken: true }));

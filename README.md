@@ -12,6 +12,31 @@ Tu mensaje ──▶ Asistente (razona y decide) ──┬──▶ respuesta co
 
 ## Conversación y acción en el mismo chat
 
+### Memoria y órdenes de seguimiento
+
+El asistente guarda en `DATA_DIR/state.json` el objetivo de la tarea, el plan, las
+notas extraídas, los últimos pasos y la página donde quedó. Un mensaje enviado
+cuando el agente espera control manual se agrega a esa misma tarea y la reanuda
+desde el formulario actual. Si la tarea terminó o el servidor se reinició, el
+asistente usa el último contexto guardado para interpretar «sigue», «ahora» y
+otras correcciones, y el navegador recibe sus notas anteriores. El encabezado
+del chat muestra el objetivo que tiene en memoria. **Borrar historial** también
+borra este contexto.
+Si llega una corrección mientras el navegador está actuando, detiene la acción
+en curso y continúa desde el último paso guardado con la instrucción nueva.
+
+### Proveedores de IA
+
+En **Configurar IA** puedes elegir DeepSeek, Arena API, OpenAI, OpenRouter, Groq,
+Ollama local u otra API compatible con OpenAI. Cada proveedor guarda su propia clave,
+URL y modelo en `DATA_DIR/llm-profiles.json`; cambiar de proveedor no envía la clave
+de otro servicio. Para Arena usa una clave creada en su panel, la URL
+`https://api.arena.ai/v1` y el modelo `coding-router-preview`. El saldo promocional
+depende de la cuenta de Arena y no se comparte desde el chat web. La primera conexión
+se verifica con **Guardar y probar conexión**.
+El router de Arena está pensado para programación; si responde mal a tareas de
+navegación, escribe en Modelo el ID de un modelo directo habilitado en tu cuenta.
+
 - **Conversa**: saludos, preguntas generales, dudas sobre lo que puede hacer o sobre la página actual se responden
   en el chat sin mover el navegador.
 - **Actúa**: cuando la petición requiere navegar, buscar, leer una web, rellenar un formulario o comprobar algo,

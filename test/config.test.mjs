@@ -38,10 +38,11 @@ test('config: loadConfig devuelve la forma anidada con defaults del contrato', (
   assert.equal(config.apiToken, null);
   assert.equal(config.corsOrigin, '');
   assert.deepEqual(config.llm, {
+    id: 'deepseek',
     apiKey: '',
     baseUrl: 'https://api.deepseek.com',
     model: 'deepseek-chat',
-    provider: 'deepseek'
+    provider: 'DeepSeek'
   });
   assert.equal(config.chrome.headless, true);
   assert.equal(config.chrome.executablePath, '');
@@ -100,7 +101,7 @@ test('config: overrides de entorno numéricos, booleanos y LLM', () => {
   assert.equal(config.llm.apiKey, 'llm-key');
   assert.equal(config.llm.baseUrl, 'http://127.0.0.1:9999/v1');
   assert.equal(config.llm.model, 'modelo-falso');
-  assert.equal(config.llm.provider, 'openai-compatible');
+  assert.equal(config.llm.provider, 'Otro compatible');
   assert.equal(config.chrome.headless, false);
   assert.equal(config.allowExternal, false);
   assert.equal(config.allowPrivate, false);
@@ -263,13 +264,15 @@ test('config: providerInfo resume proveedor, modelo y configuración', () => {
     LLM_MODEL: 'deepseek-chat'
   }));
   assert.deepEqual(providerInfo(configured), {
-    name: 'deepseek',
+    name: 'DeepSeek',
+    id: 'deepseek',
     baseUrl: 'https://api.deepseek.com',
     model: 'deepseek-chat',
-    configured: true
+    configured: true,
+    profiles: {}
   });
   const local = loadConfig(baseEnv({ LLM_BASE_URL: 'http://127.0.0.1:9999/v1' }));
-  assert.equal(providerInfo(local).name, 'openai-compatible');
+  assert.equal(providerInfo(local).name, 'Otro compatible');
   assert.equal(providerInfo(local).configured, false);
   assert.equal(VERSION, '1.0.0');
 });

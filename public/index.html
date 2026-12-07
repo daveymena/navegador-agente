@@ -137,7 +137,7 @@
       <div class="chat-header">
         <div class="chat-heading">
           <div class="agent-logo" aria-hidden="true">✦</div>
-          <div><h2>Asistente</h2><p><span class="green-dot" aria-hidden="true"></span><span id="team-status">Listo para conversar y navegar</span></p></div>
+          <div><h2>Asistente</h2><p><span class="green-dot" aria-hidden="true"></span><span id="team-status">Listo para conversar y navegar</span></p><small class="memory-status" id="memory-status" hidden></small></div>
         </div>
         <button class="chat-more" id="chat-settings" type="button" aria-label="Abrir configuración" title="Configuración">···</button>
       </div>
@@ -179,10 +179,20 @@
       <button class="modal-close" id="settings-close" type="button" aria-label="Cerrar configuración">×</button>
       <div class="modal-icon" aria-hidden="true">✦</div>
       <h2 id="settings-title">Conecta la IA</h2>
-      <p>Solo necesitas pegar tu clave API. El proveedor, la dirección y el modelo ya están configurados.</p>
+      <p>Elige el proveedor y pega su clave. Cada proveedor conserva sus propios ajustes en este equipo.</p>
       <div class="settings-status" id="settings-status" role="status"></div>
       <form id="settings-form">
-        <label for="api-key">Clave API de DeepSeek</label>
+        <label for="llm-provider">Proveedor de IA</label>
+        <select id="llm-provider">
+          <option value="deepseek">DeepSeek</option>
+          <option value="arena">Arena API (saldo promocional)</option>
+          <option value="openai">OpenAI</option>
+          <option value="openrouter">OpenRouter</option>
+          <option value="groq">Groq</option>
+          <option value="ollama">Ollama local</option>
+          <option value="custom">Otro compatible con OpenAI</option>
+        </select>
+        <label for="api-key" id="api-key-label">Clave API</label>
         <input id="api-key" type="password" placeholder="sk-..." autocomplete="new-password" spellcheck="false">
         <small class="field-note">Se guarda solo en este equipo para no volver a pedirla; puedes quitarla con «Quitar clave guardada».</small>
         <div class="field-row"><button class="link-button" id="clear-key" type="button">Quitar clave guardada</button></div>

@@ -4,10 +4,13 @@ import { normalizeUrl } from './browser.mjs';
 
 export const ACTION_TYPES = Object.freeze([
   'goto', 'navigate', 'click', 'dblclick', 'fill', 'type', 'select', 'check', 'uncheck',
-  'press', 'hover', 'scroll', 'wait', 'back', 'forward', 'reload', 'tab', 'upload', 'save', 'extract'
+  'press', 'hover', 'scroll', 'wait', 'back', 'forward', 'reload', 'tab', 'upload', 'save', 'extract', 'search', 'drag'
 ]);
 
-const STRING_FIELDS = ['ref', 'selector', 'text', 'role', 'url', 'key', 'op', 'id', 'name', 'what', 'label', 'to', 'state'];
+const STRING_FIELDS = [
+  'ref', 'selector', 'text', 'role', 'url', 'key', 'op', 'id', 'name', 'what', 'label', 'to', 'state', 'query',
+  'toRef', 'toSelector', 'toText', 'toRole'
+];
 const NUMBER_FIELDS = ['value', 'deltaX', 'deltaY', 'ms', 'index', 'clickCount', 'delay', 'limit'];
 const BOOLEAN_FIELDS = ['submit'];
 const MAX_TEXT = 10000;
@@ -69,6 +72,15 @@ export function normalizeAction(input) {
     case 'hover':
       if (!targetOf(action)) throw new ActionError('La acción «' + type + '» necesita ref, selector o texto.', 'missing_target');
       break;
+    case 'drag':
+      if (!targetOf(action)) throw new ActionError('La acción «drag» necesita un elemento de origen.', 'missing_target');
+      if (!action.toRef && !action.toSelector && !action.toText) {
+        throw new ActionError('La acción «drag» necesita toRef, toSelector o toText.', 'missing_destination');
+      }
+      if (action.toRef && !/^(?:f\d+)?e\d+$/.test(action.toRef)) {
+        throw new ActionError('Referencia de destino inválida: «' + action.toRef + '».', 'invalid_ref');
+      }
+      break;
     case 'fill':
     case 'type':
       if (!targetOf(action)) throw new ActionError('La acción «' + type + '» necesita ref, selector o texto.', 'missing_target');
@@ -103,9 +115,13 @@ export function normalizeAction(input) {
       if (!action.url) throw new ActionError('La acción «save» necesita una url de imagen.', 'missing_url');
       break;
     case 'extract':
-      if (!['text', 'html', 'links', 'images'].includes(action.what || 'text')) {
-        throw new ActionError('extract.what debe ser text, html, links o images.', 'invalid_value');
+      if (!['text', 'html', 'links', 'images', 'forms', 'diagnostics', 'outline'].includes(action.what || 'text')) {
+        throw new ActionError('extract.what debe ser text, html, links, images, forms, diagnostics u outline.', 'invalid_value');
       }
+      break;
+    case 'search':
+      if (!action.query && !action.text) throw new ActionError('La acción «search» necesita una consulta.', 'missing_query');
+      if (String(action.query || action.text).trim().length < 2) throw new ActionError('La consulta de búsqueda es demasiado corta.', 'invalid_value');
       break;
     default:
       break;
@@ -116,10 +132,13 @@ export function normalizeAction(input) {
 /** Valida la acción y, si se pasa una observación, comprueba que el ref exista en ella. */
 export function validateAction(input, { observation } = {}) {
   const action = normalizeAction(input);
-  if (action.ref && observation) {
+  const refs = [action.ref, action.toRef].filter(Boolean);
+  if (refs.length && observation) {
     const elements = Array.isArray(observation.elements) ? observation.elements : [];
-    if (!elements.some(element => element.ref === action.ref)) {
-      throw new ActionError('La referencia «' + action.ref + '» no está en la observación actual. Observa de nuevo antes de actuar.', 'stale_ref');
+    for (const ref of refs) {
+      if (!elements.some(element => element.ref === ref)) {
+        throw new ActionError('La referencia «' + ref + '» no está en la observación actual. Observa de nuevo antes de actuar.', 'stale_ref');
+      }
     }
   }
   return action;
@@ -136,6 +155,8 @@ export function describeAction(action = {}) {
       return 'Clic en ' + target;
     case 'dblclick':
       return 'Doble clic en ' + target;
+    case 'drag':
+      return 'Arrastrar ' + target + ' hasta ' + (action.toRef ? '[' + action.toRef + ']' : action.toText || action.toSelector || 'el destino');
     case 'fill':
       return 'Escribir «' + String(action.value ?? '').slice(0, 40) + '» en ' + target;
     case 'type':
@@ -168,6 +189,8 @@ export function describeAction(action = {}) {
       return 'Descargar imagen ' + (action.name || action.url || '');
     case 'extract':
       return 'Extraer ' + (action.what || 'text');
+    case 'search':
+      return 'Investigar en la web: ' + String(action.query || action.text || '').slice(0, 100);
     default:
       return action.type || 'acción';
   }

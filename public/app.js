@@ -326,6 +326,12 @@ function render() {
 }
 
 function renderHeader(state) {
+  const memoryStatus = byId('memory-status');
+  memoryStatus.hidden = !state.memory?.objective;
+  if (state.memory?.objective) {
+    memoryStatus.textContent = 'Memoria: ' + state.memory.objective;
+    memoryStatus.title = state.memory.objective;
+  }
   const mode = state.mode === 'manual' ? 'manual' : 'agent';
   const modePill = byId('mode-pill');
   modePill.textContent = mode === 'manual' ? 'MODO MANUAL' : 'MODO AGENTE';
@@ -711,9 +717,18 @@ function renderHandoff(state) {
 /* ------------------------------------------------------------------ */
 
 function providerLabel(provider = {}) {
-  if (!provider.name || provider.name === 'deepseek') return 'DeepSeek';
-  return provider.name === 'openai-compatible' ? 'OpenAI-compatible' : provider.name;
+  return provider.name || 'DeepSeek';
 }
+
+const llmPresets = {
+  deepseek: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat' },
+  arena: { baseUrl: 'https://api.arena.ai/v1', model: 'coding-router-preview' },
+  openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' },
+  openrouter: { baseUrl: 'https://openrouter.ai/api/v1', model: 'openai/gpt-4.1-mini' },
+  groq: { baseUrl: 'https://api.groq.com/openai/v1', model: 'llama-3.1-8b-instant' },
+  ollama: { baseUrl: 'http://127.0.0.1:11434/v1', model: 'llama3.2:3b' },
+  custom: { baseUrl: '', model: '' }
+};
 
 function syncSettings() {
   if (settingsModal.hidden || !view.state) return;
@@ -726,6 +741,8 @@ function syncSettings() {
   settingsStatus.classList.toggle('off', !configured);
 
   if (!view.settingsDirty) {
+    byId('llm-provider').value = provider.id || 'deepseek';
+    byId('api-key-label').textContent = provider.id === 'ollama' ? 'Clave API (no necesaria para Ollama)' : 'Clave API de ' + providerLabel(provider);
     if (document.activeElement !== byId('base-url')) byId('base-url').value = provider.baseUrl || 'https://api.deepseek.com';
     if (document.activeElement !== byId('model-input')) byId('model-input').value = provider.model || 'deepseek-chat';
     byId('headless-input').checked = Boolean(state.headless);
@@ -1327,12 +1344,22 @@ settingsModal.addEventListener('click', event => {
 for (const id of ['api-key', 'base-url', 'model-input']) {
   byId(id).addEventListener('input', () => { view.settingsDirty = true; });
 }
+byId('llm-provider').addEventListener('change', () => {
+  const id = byId('llm-provider').value;
+  const profile = view.state?.provider?.profiles?.[id] || llmPresets[id];
+  byId('base-url').value = profile?.baseUrl || '';
+  byId('model-input').value = profile?.model || '';
+  byId('api-key').value = '';
+  byId('api-key-label').textContent = id === 'ollama' ? 'Clave API (no necesaria para Ollama)' : 'Clave API de ' + byId('llm-provider').selectedOptions[0].textContent;
+  settingsStatus.textContent = profile?.configured ? 'Clave guardada para este proveedor.' : 'Pega la clave de este proveedor y guarda la conexión.';
+  view.settingsDirty = true;
+});
 byId('headless-input').addEventListener('change', () => { view.settingsDirty = true; });
 byId('allow-passwords-input').addEventListener('change', () => { view.settingsDirty = true; });
 
 byId('settings-form').addEventListener('submit', event => {
   event.preventDefault();
-  safe(async () => {    const payload = { headless: byId('headless-input').checked, allowPasswords: byId('allow-passwords-input').checked };
+  safe(async () => {    const payload = { llmProvider: byId('llm-provider').value, headless: byId('headless-input').checked, allowPasswords: byId('allow-passwords-input').checked };
     const key = byId('api-key').value.trim();
     if (key) payload.llmApiKey = key;
     const baseUrl = byId('base-url').value.trim();
@@ -1357,8 +1384,10 @@ byId('settings-form').addEventListener('submit', event => {
         view.state.provider = {
           ...(view.state.provider || {}),
           name: result.name || view.state.provider?.name,
+          id: result.id || view.state.provider?.id,
           model: result.model || view.state.provider?.model,
-          baseUrl: result.baseUrl || view.state.provider?.baseUrl
+          baseUrl: result.baseUrl || view.state.provider?.baseUrl,
+          profiles: result.profiles || view.state.provider?.profiles
         };
       }
       restartNote.hidden = !result.restartRequired;
