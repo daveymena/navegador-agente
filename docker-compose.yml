@@ -1,0 +1,22 @@
+services:
+  navegador-agente:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      HOST: 0.0.0.0
+      PORT: 3000
+      CHROME_CHANNEL: chromium
+      HEADLESS: 1
+      ALLOW_EXTERNAL_BROWSING: 1
+      APP_PASSWORD: ${APP_PASSWORD:?Define APP_PASSWORD en .env}
+      AGENT_API_TOKEN: ${AGENT_API_TOKEN:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.deepseek.com}
+      LLM_MODEL: ${LLM_MODEL:-deepseek-chat}
+    volumes:
+      - navegador_data:/app/data
+    restart: unless-stopped
+
+volumes:
+  navegador_data:

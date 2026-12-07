@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nueva pestaña · Navegador Agente</title>
+  <style>
+    :root { color-scheme: light; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+      color: #16233a;
+      background:
+        radial-gradient(circle at 18% 8%, #dcecff 0, transparent 42%),
+        radial-gradient(circle at 82% 12%, #e7f6db 0, transparent 38%),
+        linear-gradient(160deg, #f7fbff 0%, #eef4fb 55%, #e9f1ea 100%);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 54px 28px 34px;
+    }
+    .brand { display: flex; align-items: center; gap: 13px; margin-bottom: 34px; }
+    .mark {
+      width: 50px; height: 50px; border-radius: 15px;
+      background: #c9f07f; color: #17221e;
+      display: grid; place-items: center;
+      font-size: 27px; font-weight: 900; letter-spacing: -3px; padding-right: 4px;
+      box-shadow: 0 10px 24px #7fa84a33;
+    }
+    .mark span { color: #6b9a34; }
+    .brand h1 { margin: 0; font-size: 21px; letter-spacing: -.02em; }
+    .brand p { margin: 2px 0 0; color: #5d6f8b; font-size: 12.5px; }
+    .search {
+      width: min(760px, 100%);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      background: #fff;
+      border: 1px solid #d5e0ee;
+      border-radius: 18px;
+      padding: 14px 18px;
+      box-shadow: 0 20px 48px #1d3b5f1a;
+    }
+    .search:focus-within { border-color: #8fb45e; box-shadow: 0 0 0 4px #cdee9040, 0 20px 48px #1d3b5f1a; }
+    .search .icon { font-size: 20px; color: #6d7f98; }
+    .search input {
+      flex: 1; border: 0; outline: 0; background: transparent;
+      font: inherit; font-size: 18px; color: #16233a; min-width: 0;
+    }
+    .search button {
+      border: 0; border-radius: 11px; padding: 11px 18px;
+      background: #2f3d57; color: #fff; font: inherit; font-weight: 700; font-size: 14px; cursor: pointer;
+    }
+    .search button:hover { background: #243149; }
+    .hint { margin: 13px 0 30px; color: #6b7d97; font-size: 12.5px; }
+    .shortcuts {
+      width: min(920px, 100%);
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 14px;
+    }
+    .shortcut {
+      display: flex; align-items: center; gap: 12px;
+      padding: 15px 16px;
+      background: #ffffffe0;
+      border: 1px solid #dbe5f1;
+      border-radius: 14px;
+      color: #1a2c46; text-decoration: none;
+      transition: transform .12s ease, border-color .12s ease, box-shadow .12s ease;
+    }
+    .shortcut:hover { transform: translateY(-2px); border-color: #a9c77c; box-shadow: 0 12px 28px #1d3b5f16; }
+    .shortcut .emoji { font-size: 22px; }
+    .shortcut b { display: block; font-size: 14px; }
+    .shortcut small { display: block; color: #71829a; font-size: 11px; }
+    .agent-note {
+      margin-top: 36px;
+      max-width: 640px;
+      text-align: center;
+      color: #5f718c;
+      font-size: 12.5px;
+      line-height: 1.6;
+    }
+    .agent-note strong { color: #2f4d2f; }
+    .local-badge {
+      display: inline-block; margin-top: 16px; padding: 6px 12px;
+      border-radius: 999px; background: #eef6e2; border: 1px solid #cde2ae;
+      color: #48632f; font-size: 11px; font-weight: 700; letter-spacing: .04em;
+    }
+  </style>
+</head>
+<body>
+  <div class="brand">
+    <div class="mark" aria-hidden="true">N<span>·</span></div>
+    <div>
+      <h1>Navegador Agente</h1>
+      <p>Chrome real controlado por tu agente. Escribe, navega o pide una tarea.</p>
+    </div>
+  </div>
+
+  <form class="search" action="https://duckduckgo.com/" method="get" role="search">
+    <span class="icon" aria-hidden="true">⌕</span>
+    <input name="q" type="search" placeholder="Busca en la web o escribe una dirección…" autocomplete="off" aria-label="Buscar en la web" autofocus>
+    <button type="submit">Buscar</button>
+  </form>
+  <p class="hint">Consejo: también puedes escribir cualquier dirección en la barra superior de la app. Si no existe, se buscará automáticamente.</p>
+
+  <nav class="shortcuts" aria-label="Accesos rápidos">
+    <a class="shortcut" href="https://es.wikipedia.org/wiki/Wikipedia:Portada" target="_self">
+      <span class="emoji" aria-hidden="true">📚</span><span><b>Wikipedia</b><small>La enciclopedia libre</small></span>
+    </a>
+    <a class="shortcut" href="https://duckduckgo.com/?q=noticias+de+hoy" target="_self">
+      <span class="emoji" aria-hidden="true">🦆</span><span><b>DuckDuckGo</b><small>Búsqueda privada</small></span>
+    </a>
+    <a class="shortcut" href="https://www.google.com/" target="_self">
+      <span class="emoji" aria-hidden="true">🔎</span><span><b>Google</b><small>Buscador</small></span>
+    </a>
+    <a class="shortcut" href="https://news.ycombinator.com/" target="_self">
+      <span class="emoji" aria-hidden="true">🗞️</span><span><b>Hacker News</b><small>Tecnología</small></span>
+    </a>
+    <a class="shortcut" href="https://example.com/" target="_self">
+      <span class="emoji" aria-hidden="true">🌐</span><span><b>example.com</b><small>Página de prueba</small></span>
+    </a>
+    <a class="shortcut" href="/demo" target="_self">
+      <span class="emoji" aria-hidden="true">🧪</span><span><b>Formulario demo</b><small>Prueba local del agente</small></span>
+    </a>
+  </nav>
+
+  <p class="agent-note">
+    Esta ventana es el navegador que controla el agente. <strong>Puedes tomar el control</strong> desde la app para
+    iniciar sesión, resolver un CAPTCHA o escribir directamente. Cuando termines, devuélvele el control para que
+    continúe la tarea.
+  </p>
+  <span class="local-badge">NAVEGADOR REAL · CONTROL TOTAL</span>
+</body>
+</html>

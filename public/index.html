@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0e1422">
+  <title>Navegador Agente · Control en vivo</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23d1f48b'/%3E%3Ctext x='16' y='23' text-anchor='middle' font-family='Arial' font-size='20' font-weight='700' fill='%2317221e'%3EN%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#browser-stage">Saltar a la pantalla del navegador</a>
+  <div class="app-shell">
+    <aside class="rail" aria-label="Navegación principal">
+      <div class="brand-mark" title="Navegador Agente" aria-hidden="true">N<span>·</span></div>
+      <div class="rail-separator" aria-hidden="true"></div>
+      <button class="rail-button active" id="rail-browser" type="button" title="Navegador" aria-label="Ir al navegador">◫</button>
+      <button class="rail-button" id="rail-steps" type="button" title="Pasos del agente" aria-label="Ir a los pasos del agente">≡</button>
+      <button class="rail-button" id="rail-activity" type="button" title="Actividad y tareas" aria-label="Ir a la actividad">▤</button>
+      <div class="rail-spacer" aria-hidden="true"></div>
+      <button class="rail-button" id="rail-settings" type="button" title="Configuración" aria-label="Abrir configuración">⚙</button>
+      <div class="user-avatar" title="Sesión local" aria-hidden="true">DM</div>
+    </aside>
+
+    <main class="workspace">
+      <header class="workspace-header">
+        <div class="workspace-title">
+          <div class="eyebrow">ESPACIO DE TRABAJO <span class="slash">/</span> NAVEGADOR</div>
+          <h1>Control en vivo <span class="title-spark" aria-hidden="true">✦</span></h1>
+          <p>Tu agente navega. Tú ves cada paso y puedes tomar el control.</p>
+        </div>
+        <div class="header-actions">
+          <span class="connection-pill" id="connection-pill" role="status" aria-live="polite">
+            <span class="pulse-dot" aria-hidden="true"></span><span id="connection-label">Conectando</span>
+          </span>
+          <span class="mode-pill agent" id="mode-pill" title="Modo actual del navegador">MODO AGENTE</span>
+          <span class="real-badge real" id="real-badge" title="Navegación externa permitida">NAVEGADOR REAL</span>
+          <span class="version-pill" id="version-pill" title="Versión del servidor">v—</span>
+          <button class="outline-button" id="settings-button" type="button">⚙ <span>Configurar IA</span></button>
+        </div>
+      </header>
+
+      <div class="handoff-banner" id="handoff-banner" role="alert" hidden>
+        <span class="handoff-icon" aria-hidden="true">✋</span>
+        <div class="handoff-copy">
+          <strong>El Navegador necesita tu intervención</strong>
+          <p id="handoff-text"></p>
+        </div>
+        <div class="handoff-actions">
+          <button class="primary-button" id="handoff-take" type="button">Tomar control</button>
+          <button class="ghost-button" id="handoff-cancel" type="button">Cancelar tarea</button>
+          <button class="ghost-button" id="handoff-dismiss" type="button">Ahora no</button>
+        </div>
+      </div>
+
+      <section class="browser-card" id="browser-card" aria-label="Navegador en vivo">
+        <div class="browser-toolbar">
+          <div class="traffic-lights" aria-hidden="true"><i></i><i></i><i></i></div>
+          <div class="browser-nav">
+            <button id="back-button" type="button" title="Atrás" aria-label="Atrás">←</button>
+            <button id="forward-button" type="button" title="Adelante" aria-label="Adelante">→</button>
+            <button id="reload-button" type="button" title="Recargar" aria-label="Recargar">↻</button>
+            <button id="home-button" type="button" title="Página de inicio" aria-label="Página de inicio">⌂</button>
+          </div>
+          <form id="address-form" class="address-bar" autocomplete="off">
+            <span class="lock-icon" aria-hidden="true">◇</span>
+            <input id="address" aria-label="Dirección web" placeholder="Escribe una dirección web y pulsa Enter..." autocomplete="off" spellcheck="false" inputmode="url">
+            <span class="address-enter" aria-hidden="true">↵</span>
+          </form>
+          <button id="expand-button" class="expand-button" type="button" title="Ampliar la pantalla del navegador" aria-label="Ampliar la pantalla del navegador" aria-pressed="false">⛶ <span>Ampliar</span></button>
+          <span class="live-indicator" id="live-indicator"><span aria-hidden="true"></span> EN VIVO</span>
+        </div>
+        <div class="tab-strip" role="tablist" aria-label="Pestañas del navegador">
+          <div id="tab-list" class="tab-list"></div>
+          <button class="tab-new" id="new-tab" type="button" aria-label="Nueva pestaña" title="Nueva pestaña">+</button>
+        </div>
+        <div id="browser-stage" class="browser-stage" tabindex="0" role="application" aria-label="Pantalla del navegador; toma el control para interactuar">
+          <div id="stage-placeholder" class="stage-placeholder">
+            <div class="stage-orbit" aria-hidden="true"><span>✦</span></div>
+            <h2 id="placeholder-title">Un navegador listo para actuar</h2>
+            <p id="placeholder-text">Ábrelo para ver la página en tiempo real o inicia una tarea desde el chat.</p>
+            <button id="open-browser" class="primary-button" type="button">Abrir navegador <span aria-hidden="true">↗</span></button>
+            <p class="stage-hint" id="placeholder-hint" hidden></p>
+          </div>
+          <img id="browser-frame" alt="Vista en vivo del navegador" draggable="false" hidden>
+          <div id="click-layer" class="click-layer" aria-hidden="true"></div>
+          <div id="remote-cursor" class="remote-cursor" hidden aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 2.5 20 11l-7.5 2-3 7.5z" fill="#d1f48b" stroke="#16221a" stroke-width="1.6" stroke-linejoin="round"/></svg>
+            <span>Tú</span>
+          </div>
+          <div id="manual-hint" class="manual-hint" hidden>Control manual · ratón y teclado activos</div>
+          <div id="manual-overlay" class="manual-overlay" hidden>CONTROL MANUAL ACTIVO</div>
+        </div>
+        <div class="browser-footer">
+          <div class="browser-status">
+            <span class="status-icon" aria-hidden="true">◎</span>
+            <div class="browser-status-copy">
+              <strong id="browser-status-title">Navegador en espera</strong>
+              <small id="browser-status-subtitle">La pantalla aparecerá aquí al abrirlo.</small>
+            </div>
+          </div>
+          <button id="control-button" class="control-button" type="button" aria-pressed="false">✋ <span>Tomar control</span></button>
+        </div>
+      </section>
+
+      <div class="below-browser">
+        <section class="steps-card" id="steps-card" aria-labelledby="steps-title">
+          <div class="section-heading"><span id="steps-title">PASOS DEL AGENTE</span><small id="steps-counter">Sin actividad</small></div>
+          <ol id="step-list" class="step-list">
+            <li class="empty-activity">Los pasos del agente aparecerán aquí en cuanto empiece a navegar.</li>
+          </ol>
+        </section>
+
+        <section class="manual-tools" id="manual-tools" aria-label="Herramientas de control manual" hidden>
+          <div class="section-heading"><span>CONTROL MANUAL</span><small>Mueve el ratón sobre la pantalla, haz clic, arrastra o escribe con tu teclado</small></div>
+          <form id="paste-form" class="paste-row">
+            <input id="paste-text" placeholder="O pega texto en el campo seleccionado..." aria-label="Texto para escribir en el navegador">
+            <button type="submit">Escribir texto ↗</button>
+          </form>
+          <div class="upload-row"><label for="file-input">Subir archivo al formulario abierto</label><input id="file-input" type="file"></div>
+        </section>
+
+        <section class="activity-card" id="activity-card" aria-labelledby="activity-title">
+          <div class="section-heading"><span id="activity-title">ACTIVIDAD</span><small id="queue-counter">Sin tareas pendientes</small><button class="mini-button" id="cancel-all" type="button" hidden>Cancelar pendientes</button></div>
+          <div id="task-list" class="task-list"><div class="empty-activity">Las tareas aparecerán aquí mientras el agente trabaja.</div></div>
+          <div class="downloads-block" id="downloads-block" hidden>
+            <div class="section-heading sub-heading"><span>DESCARGAS</span><small id="downloads-counter"></small></div>
+            <ul id="download-list" class="download-list"></ul>
+          </div>
+        </section>
+
+        <div class="helper-note"><span aria-hidden="true">✳</span><span>La pantalla muestra el Chrome controlado por esta aplicación. Los inicios de sesión se hacen directamente allí con control manual.</span></div>
+      </div>
+    </main>
+
+    <aside class="chat-panel" aria-label="Chat con agentes">
+      <div class="chat-header">
+        <div class="chat-heading">
+          <div class="agent-logo" aria-hidden="true">✦</div>
+          <div><h2>Asistente</h2><p><span class="green-dot" aria-hidden="true"></span><span id="team-status">Listo para conversar y navegar</span></p></div>
+        </div>
+        <button class="chat-more" id="chat-settings" type="button" aria-label="Abrir configuración" title="Configuración">···</button>
+      </div>
+      <div class="team-strip">
+        <span class="team-label">ASISTENTE + EQUIPO</span>
+        <div class="team-avatars" aria-hidden="true"><span class="avatar assistant">A</span><span class="avatar coordinator">C</span><span class="avatar navigator">N</span><span class="avatar verifier">V</span></div>
+        <span class="team-count">4 agentes</span>
+      </div>
+      <div class="chat-messages" id="messages" role="log" aria-live="polite" aria-label="Conversación con el asistente">
+        <div class="welcome-card">
+          <div class="welcome-icon" aria-hidden="true">✦</div>
+          <h3>Habla conmigo o pídeme una tarea</h3>
+          <p>Puedo conversar, explicarte cosas y también actuar en el navegador: abrir webs, buscar, rellenar formularios y comprobar resultados.</p>
+          <div class="welcome-example">“Hola, ¿qué puedes hacer?” · “Abre Wikipedia y dime cuándo se fundó Bogotá”</div>
+        </div>
+      </div>
+      <div class="chat-bottom">
+        <div class="typing-indicator" id="typing-indicator" hidden><span class="typing-dot"></span> El asistente está pensando…</div>
+        <div class="chat-hint" id="chat-hint" hidden>
+          Solo falta tu clave API. <button id="chat-configure" type="button">Pégala aquí</button>
+          y el agente queda listo; la navegación real y la demo ya funcionan sin clave.
+        </div>
+        <div class="test-buttons" role="group" aria-label="Pruebas rápidas">
+          <button class="demo-chip" id="real-test-button" type="button">🌐 Probar navegación real <span aria-hidden="true">↗</span></button>
+          <button class="demo-chip" id="demo-button" type="button">▶ Probar formulario demo <span aria-hidden="true">↗</span></button>
+          <button class="demo-chip ai" id="demo-ai-button" type="button">✦ Probar con IA <span aria-hidden="true">↗</span></button>
+        </div>
+        <form id="chat-form" class="chat-compose">
+          <textarea id="chat-input" rows="2" placeholder="Escríbeme lo que necesites: conversar o pedir una tarea..." aria-label="Escribe un mensaje o una tarea"></textarea>
+          <div class="compose-footer"><span>↵ para enviar · Shift + ↵ nueva línea</span><button type="submit" aria-label="Enviar mensaje">↑</button></div>
+        </form>
+        <div class="privacy-note">Tus agentes actúan en el navegador visible. La interfaz refleja solo lo que confirma el servidor.</div>
+      </div>
+    </aside>
+  </div>
+
+  <div id="settings-modal" class="modal-backdrop" hidden>
+    <div class="modal-card settings-card" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <button class="modal-close" id="settings-close" type="button" aria-label="Cerrar configuración">×</button>
+      <div class="modal-icon" aria-hidden="true">✦</div>
+      <h2 id="settings-title">Conecta la IA</h2>
+      <p>Solo necesitas pegar tu clave API. El proveedor, la dirección y el modelo ya están configurados.</p>
+      <div class="settings-status" id="settings-status" role="status"></div>
+      <form id="settings-form">
+        <label for="api-key">Clave API de DeepSeek</label>
+        <input id="api-key" type="password" placeholder="sk-..." autocomplete="new-password" spellcheck="false">
+        <small class="field-note">Se guarda solo en este equipo para no volver a pedirla; puedes quitarla con «Quitar clave guardada».</small>
+        <div class="field-row"><button class="link-button" id="clear-key" type="button">Quitar clave guardada</button></div>
+        <button type="submit" class="primary-button" id="save-key">Guardar y probar conexión</button>
+        <div class="verify-result" id="verify-result" role="status" hidden></div>
+        <details class="advanced-settings" id="advanced-settings">
+          <summary>Opciones avanzadas (ya configuradas)</summary>
+          <label for="base-url">Base URL compatible con OpenAI</label>
+          <input id="base-url" type="url" placeholder="https://api.deepseek.com" autocomplete="off" spellcheck="false">
+          <label for="model-input">Modelo</label>
+          <input id="model-input" type="text" list="model-suggestions" placeholder="deepseek-chat" autocomplete="off" spellcheck="false">
+          <datalist id="model-suggestions"><option value="deepseek-chat"></option><option value="deepseek-reasoner"></option></datalist>
+          <label class="checkbox-row" for="headless-input"><input id="headless-input" type="checkbox"> <span>Ejecutar Chrome sin ventana (headless)</span></label>
+          <label class="checkbox-row warn" for="allow-passwords-input"><input id="allow-passwords-input" type="checkbox"> <span>Permitir que el agente escriba contraseñas (solo sitios de confianza)</span></label>
+          <small class="field-note">Si está desactivado, el agente pedirá control manual para escribir contraseñas. Actívalo solo si aceptas ese riesgo.</small>
+          <small class="field-note">El cambio de headless se aplica al reiniciar el servidor; la pantalla en vivo se sigue mostrando aquí.</small>
+          <div class="restart-note" id="restart-note" role="status" hidden>Reinicia el servidor para aplicar el nuevo modo headless.</div>
+        </details>
+      </form>
+      <div class="token-block">
+        <label for="api-token">Token de la API pública</label>
+        <div class="token-row">
+          <input id="api-token" type="text" readonly spellcheck="false" aria-label="Token de la API pública">
+          <button id="copy-token" type="button">Copiar</button>
+          <button id="rotate-token" type="button">Rotar</button>
+        </div>
+        <small class="field-note">Úsalo como <code>Authorization: Bearer …</code> en <code>/api/v1</code>. Al rotarlo, el token anterior deja de funcionar.</small>
+      </div>
+      <div class="settings-meta" id="settings-meta"></div>
+      <div class="settings-actions">
+        <button class="ghost-button" id="clear-history" type="button">Borrar historial de chat y tareas</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="login-modal" class="modal-backdrop" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="login-title">
+      <div class="modal-icon" aria-hidden="true">◫</div>
+      <h2 id="login-title">Accede a tu navegador</h2>
+      <p>Introduce la contraseña de esta instalación.</p>
+      <form id="login-form">
+        <label for="login-password">Contraseña</label>
+        <input id="login-password" type="password" required autocomplete="current-password">
+        <div class="login-error" id="login-error" role="alert" hidden></div>
+        <button class="primary-button" type="submit">Entrar</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
