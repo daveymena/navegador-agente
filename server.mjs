@@ -1235,12 +1235,21 @@ const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost');
     const pathname = decodeURIComponent(url.pathname);
+    res.setHeader('Content-Security-Policy', config.ventasProEmbed
+      ? 'frame-ancestors https://ventasproia.com https://www.ventasproia.com'
+      : "frame-ancestors 'none'");
 
     if (req.method === 'GET' && pathname === '/healthz') {
       return json(res, 200, { ok: true, version: VERSION });
     }
     if (pathname.startsWith('/api/v1/')) {
       return await apiRoutes(req, res, url);
+    }
+    if (req.method === 'POST' && req.headers.origin) {
+      const scheme = secureCookie(req) ? 'https:' : 'http:';
+      if (req.headers.origin !== scheme + '//' + req.headers.host) {
+        return fail(res, 403, 'Origen no permitido.');
+      }
     }
     if (req.method === 'POST' && pathname === '/api/login') {
       if (config.publicAccess) return json(res, 200, { ok: true, publicAccess: true });
@@ -1263,11 +1272,6 @@ const server = http.createServer(async (req, res) => {
 
     if (!sessionAuthorized(req)) {
       return fail(res, 401, 'Debes iniciar sesión.');
-    }
-    if (req.method === 'POST' && req.headers.origin) {
-      let originHost = '';
-      try { originHost = new URL(req.headers.origin).host; } catch {}
-      if (originHost && originHost !== req.headers.host) return fail(res, 403, 'Origen no permitido.');
     }
     if (pathname.startsWith('/api/')) {
       if (!['GET', 'POST'].includes(req.method)) return fail(res, 405, 'Método no permitido.');
@@ -1305,8 +1309,7 @@ server.listen(config.port, config.host, () => {
   console.log('  Modo: ' + (config.allowExternal ? 'navegación real' : 'demo aislado') + ' · Chrome ' + (config.chrome.headless ? 'headless' : 'visible'));
   console.log('  IA: ' + (llm.configured ? providerInfo(config).name + ' · ' + config.llm.model : 'sin clave (demo local disponible)'));
   console.log('  Acceso: ' + (config.publicAccess ? 'PÚBLICO SIN CONTRASEÑA (PUBLIC_ACCESS=1)' : config.password ? 'protegido con APP_PASSWORD' : 'local sin contraseña'));
-  console.log('  API v1: Authorization: Bearer ' + config.apiToken);
-  console.log('  Token guardado en: ' + config.tokenFile);
+  console.log('  API v1: requiere token de acceso.');
   console.log('');
   if (config.autoStartBrowser) {
     setTimeout(() => {
