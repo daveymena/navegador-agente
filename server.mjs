@@ -50,6 +50,57 @@ async function ventasBridge(req, res, pathname) {
     res.setHeader('Set-Cookie', '__Host-ventas_nav=' + token + '; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=' + (VENTAS_SESSION_MS / 1000));
     return json(res, 200, { ok: true });
   }
+  // Panel nativo de VentasPro: no se comparten contraseñas, cookies ni perfiles.
+  if (pathname === '/api/ventaspro/native-panel' && !req.headers.origin) {
+    const input = await readBody(req, 12_288);
+    const grant = verificarVentas(input?.ticket, 'native-panel');
+    const tenantId = Number(process.env.VENTASPRO_PANEL_TENANT_ID);
+    if (!grant || !Number.isSafeInteger(tenantId) || tenantId < 1 || grant.sub !== tenantId ||
+        process.env.VENTASPRO_NATIVE_PANEL !== '1') return fail(res, 401, 'Monitor no autorizado.');
+    const cmd = grant.command;
+    const estadoControl = () => ({
+      modo: state.mode === 'manual' ? 'manual' : 'atlas',
+      ocupado: Boolean(state.activeTaskId || ventasActionRunning),
+    });
+    if (cmd?.accion === 'modo') {
+      if (!['atlas', 'manual'].includes(cmd.modo)) return fail(res, 400, 'Modo no válido.');
+      control.setMode(cmd.modo === 'atlas' ? 'agent' : 'manual');
+      return json(res, 200, { ok: true, control: estadoControl() });
+    }
+    if (cmd?.accion === 'estado') {
+      await startBrowser();
+      const img = await browser.screenshot({ format: 'jpeg', quality: 50 });
+      if (!img) return fail(res, 503, 'Imagen no disponible.');
+      const actual = new URL(browser.state.url);
+      // La pantalla conserva sus URL originales internamente. No exportar parámetros de autenticación.
+      const challenge = ['www.facebook.com','facebook.com','m.facebook.com'].includes(actual.hostname)
+        && /^\/(?:checkpoint|two_step_verification|confirmemail)(?:[/.]|$)/i.test(actual.pathname);
+      actual.search = '';
+      actual.hash = '';
+      return json(res, 200, { ok: true, control: estadoControl(), imagen: img.toString('base64'), url: actual.href,
+        titulo: browser.state.title || '', conectado: false, accesoFacebook: challenge ? 'verificacion_pendiente' : 'sin_confirmar' });
+    }
+    if (cmd?.accion !== 'entrada') return fail(res, 400, 'Acción no admitida.');
+    if (state.mode !== 'manual' || ventasActionRunning) return fail(res, 409, 'Toma el control manual primero; espera si hay un paso en curso.');
+    const { tipo } = cmd;
+    const kinds = { click:'click', mover:'move', type:'type', key:'press', scroll:'scroll', atras:'back', adelante:'forward', recargar:'reload' };
+    if (tipo !== 'ir' && !Object.hasOwn(kinds,tipo)) return fail(res, 400, 'Control no admitido en el panel.');
+    ventasActionRunning = true;
+    try {
+      await startBrowser();
+      if (tipo === 'ir') {
+        const url = new URL(String(cmd.url || ''));
+        if (!ventasNavigationOrigins.has(url.origin) || url.username || url.password) return fail(res, 403, 'Sitio no habilitado en el panel.');
+        await browser.navigate(url.href, { search: false });
+      } else {
+        await browser.humanCommand({ kind:kinds[tipo], x:(Number(cmd.x)||0)*1280/1366, y:(Number(cmd.y)||0)*800/900,
+          button:cmd.boton, text:String(cmd.texto||'').slice(0,2000), key:cmd.tecla, deltaY:cmd.deltaY });
+      }
+      syncBrowserState();
+      return json(res, 200, { ok: true, control: { modo: 'manual', ocupado: false } });
+    } catch { return fail(res, 502, 'No se pudo confirmar el control del navegador.'); }
+    finally { ventasActionRunning = false; queueMicrotask(worker); }
+  }
   if (pathname === '/api/ventaspro/marketplace-draft' && !req.headers.origin) {
     const ticket = /^Bearer (\S+)$/.exec(req.headers.authorization || '')?.[1];
     const grant = verificarVentas(ticket, 'marketplace-draft');
