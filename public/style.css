@@ -1275,3 +1275,9 @@ body.focus-mode .browser-footer { flex: none; }
   .browser-stage { min-height: 280px; max-height: calc(100vh - 300px); }
 }
 
+
+/* En Atlas ya hay un chat. Este perfil muestra solo el monitor y sus controles. */
+html[data-ventaspro-monitor] :is(.chat-panel, .mobile-dock, #settings-button, #rail-settings) { display: none !important; }
+html[data-ventaspro-monitor] .app-shell { grid-template-columns: minmax(0, 1fr); }
+html[data-ventaspro-monitor] .rail { display: none !important; }
+html[data-ventaspro-monitor] .workspace { display: block !important; }
