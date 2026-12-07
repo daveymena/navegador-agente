@@ -50,6 +50,10 @@ export function loadConfig(env = process.env) {
   const allowExternal = bool(env.ALLOW_EXTERNAL_BROWSING, true);
   const localHost = isLocalHost(host);
   const allowPrivate = bool(env.ALLOW_PRIVATE_NETWORK, localHost);
+  const ventasProEmbed = bool(env.VENTASPRO_EMBED, false);
+  if (ventasProEmbed && (publicAccess || !password.trim() || allowPrivate)) {
+    throw new Error('VENTASPRO_EMBED requiere contraseña, PUBLIC_ACCESS=0 y ALLOW_PRIVATE_NETWORK=0.');
+  }
   const maxSteps = int(env.MAX_STEPS, 60, { min: 1, max: 300 });
   const actionTimeout = int(env.ACTION_TIMEOUT, 10000, { min: 1000, max: 120000 });
   const navTimeout = int(env.NAV_TIMEOUT, 45000, { min: 2000, max: 180000 });
@@ -107,9 +111,10 @@ export function loadConfig(env = process.env) {
     host,
     password,
     publicAccess,
+    ventasProEmbed,
     allowExternal,
     allowPrivate,
-    allowPasswords: bool(env.ALLOW_AGENT_PASSWORDS, false),
+    allowPasswords: !ventasProEmbed && bool(env.ALLOW_AGENT_PASSWORDS, false),
     dialogPolicy,
     apiToken: String(env.AGENT_API_TOKEN || env.PUBLIC_API_TOKEN || '') || readTokenFile(tokenFile),
     corsOrigin: String(env.API_CORS_ORIGIN || ''),
