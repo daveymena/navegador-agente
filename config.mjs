@@ -47,6 +47,10 @@ export function loadConfig(env = process.env) {
   const localHost = isLocalHost(host);
   const hostedDemo = bool(env.HOSTED_DEMO, false);
   const hostedReadOnly = bool(env.HOSTED_READ_ONLY, false) && !hostedDemo;
+  const ventasProEmbed = bool(env.VENTASPRO_EMBED, false);
+  if (ventasProEmbed && !hostedReadOnly) {
+    throw new Error('VENTASPRO_EMBED requiere el modo alojado protegido.');
+  }
   const allowedHosts = new Set(String(env.ALLOWED_WEB_HOSTS || '').split(',')
     .map(h => h.trim().toLowerCase()).filter(h => /^(?:[a-z0-9-]+\.)+[a-z]{2,63}$/.test(h)));
   const allowExternal = !hostedDemo && bool(env.ALLOW_EXTERNAL_BROWSING, true);
@@ -116,6 +120,7 @@ export function loadConfig(env = process.env) {
     password,
     hostedDemo,
     hostedReadOnly,
+    ventasProEmbed,
     allowedHosts,
     allowExternal,
     allowPrivate,
