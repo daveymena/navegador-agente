@@ -12,6 +12,7 @@ import { compactMemory, memoryForPrompt, looksLikeFollowUp, resumePausedTask, re
 import { normalizeAction, ActionError } from './actions.mjs';
 import { demoFields, demoValues, demoControls, demoEvidence, validatePlan } from './planner-lab.mjs';
 
+import { prepareMarketplaceDraft } from './marketplace-draft.mjs';
 import { crearVerificadorVentas, ventasOrigins, VENTAS_SESSION_MS } from './ventaspro-bridge.mjs';
 
 const config = loadConfig();
@@ -48,6 +49,49 @@ async function ventasBridge(req, res, pathname) {
     ventasSessions.set(token, now + VENTAS_SESSION_MS);
     res.setHeader('Set-Cookie', '__Host-ventas_nav=' + token + '; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=' + (VENTAS_SESSION_MS / 1000));
     return json(res, 200, { ok: true });
+  }
+  if (pathname === '/api/ventaspro/marketplace-draft' && !req.headers.origin) {
+    const ticket = /^Bearer (\S+)$/.exec(req.headers.authorization || '')?.[1];
+    const grant = verificarVentas(ticket, 'marketplace-draft');
+    if (!grant || !/^[0-9a-f]{64}$/.test(grant.digest || '')) return fail(res, 401, 'Acceso de Atlas no disponible.');
+    const input = await readBody(req, 14 * 1024 * 1024);
+    const digest = crypto.createHash('sha256').update(JSON.stringify(input)).digest('hex');
+    if (digest !== grant.digest) return fail(res, 400, 'La ficha no coincide con el pedido autorizado.');
+    const draft = input?.draft;
+    if (typeof draft?.title !== 'string' || draft.title.length > 180 ||
+      typeof draft?.description !== 'string' || draft.description.length > 4500 ||
+      typeof draft?.condition !== 'string' || draft.condition.length > 80 ||
+      !Array.isArray(draft.category) || draft.category.length > 4 || draft.category.some(s => typeof s !== 'string' || !s || s.length > 100) ||
+      !Array.isArray(input?.images) || input.images.length < 1 || input.images.length > 8) {
+      return fail(res, 400, 'Ficha de Marketplace no válida.');
+    }
+    const files = [];
+    for (const image of input.images) {
+      if (!/^foto-[1-8]\.(jpg|png|webp)$/.test(image?.name || '') || !['image/jpeg','image/png','image/webp'].includes(image.mimeType) ||
+        typeof image.data !== 'string' || image.data.length > 4_000_000 || files.some(f => f.name === image.name)) {
+        return fail(res, 400, 'Una foto no cumple el formato esperado.');
+      }
+      const buffer = Buffer.from(image.data, 'base64');
+      const formatOk = image.mimeType === 'image/jpeg' ? buffer.subarray(0,3).toString('hex') === 'ffd8ff'
+        : image.mimeType === 'image/png' ? buffer.subarray(0,8).toString('hex') === '89504e470d0a1a0a'
+        : buffer.subarray(0,4).toString() === 'RIFF' && buffer.subarray(8,12).toString() === 'WEBP';
+      if (!formatOk) return fail(res, 400, 'El archivo no es una imagen compatible.');
+      files.push({ name: image.name, mimeType: image.mimeType, buffer, hash: crypto.createHash('sha256').update(buffer).digest('hex') });
+    }
+    if (ventasActionRunning || state.mode !== 'agent' || state.activeTaskId) return fail(res, 409, 'El navegador está en control manual o ejecutando otra tarea.');
+    ventasActionRunning = true;
+    const close = () => { disconnected = true; };
+    let disconnected = false;
+    res.once('close', close);
+    try {
+      await startBrowser();
+      const result = await browser.run(async () => prepareMarketplaceDraft(await browser.prepare(), draft, files, {
+        alive: () => !disconnected && state.mode === 'agent',
+      }));
+      syncBrowserState();
+      await captureFrame();
+      return json(res, 200, { ok: result.ready, result });
+    } finally { ventasActionRunning = false; res.off('close', close); queueMicrotask(worker); }
   }
   if (pathname !== '/api/ventaspro/control' || req.headers.origin) return fail(res, 404, 'Ruta desconocida.');
   const input = await readBody(req, 8192);
