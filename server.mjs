@@ -15,6 +15,12 @@ import { demoFields, demoValues, demoControls, demoEvidence, validatePlan } from
 const config = loadConfig();
 ensureApiToken(config);
 const sessionToken = crypto.randomBytes(32).toString('hex');
+// Una sola cuenta por instancia. No se confía en cabeceras de IP enviadas por el cliente.
+const LOGIN_MAX_FAILURES = 6;
+const LOGIN_WINDOW_MS = 30_000;
+let loginFailures = 0;
+let loginWindowEndsAt = 0;
+
 const publicDir = config.publicDir;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, Math.max(0, ms)));
 
@@ -1249,12 +1255,23 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && pathname === '/api/login') {
       const input = await readBody(req);
+      const now = Date.now();
+      if (now >= loginWindowEndsAt) {
+        loginFailures = 0;
+        loginWindowEndsAt = now + LOGIN_WINDOW_MS;
+      }
+      if (config.password && loginFailures >= LOGIN_MAX_FAILURES) {
+        const seconds = Math.max(1, Math.ceil((loginWindowEndsAt - now) / 1000));
+        return json(res, 429, { error: 'Demasiados intentos. Espera ' + seconds + ' segundos y vuelve a intentar.' }, { 'Retry-After': String(seconds) });
+      }
       const supplied = crypto.createHash('sha256').update(String(input.password || '')).digest();
       const expected = crypto.createHash('sha256').update(config.password).digest();
       if (!config.password || crypto.timingSafeEqual(supplied, expected)) {
+        loginFailures = 0;
         res.setHeader('Set-Cookie', 'navigator_session=' + sessionToken + '; HttpOnly; SameSite=Strict; Path=/' + (secureCookie(req) ? '; Secure' : ''));
         return json(res, 200, { ok: true });
       }
+      loginFailures++;
       return fail(res, 401, 'Contraseña incorrecta.');
     }
     if (req.method === 'GET' && (pathname === '/' || pathname === '/index.html')) {

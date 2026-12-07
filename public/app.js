@@ -1525,7 +1525,7 @@ byId('login-form').addEventListener('submit', event => {
     try {
       await api('/api/login', { password });
     } catch (error) {
-      if (error.status === 401) {
+      if (error.status === 401 || error.status === 429) {
         loginError.textContent = error.message || 'Contraseña incorrecta.';
         loginError.hidden = false;
         byId('login-password').select();

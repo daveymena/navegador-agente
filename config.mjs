@@ -83,7 +83,7 @@ export function loadConfig(env = process.env) {
   if (hostedDemo) apiKey = '';
   if (hostedReadOnly) {
     if (!allowedHosts.size || !allowExternal) throw new Error('Configura ALLOWED_WEB_HOSTS con los dominios autorizados.');
-    if (password.length < 20) throw new Error('APP_PASSWORD debe tener al menos 20 caracteres.');
+    if ([...password].length < 12) throw new Error('APP_PASSWORD debe tener al menos 12 caracteres.');
     const providerUrls = ['deepseek','arena','openai','groq','openrouter'].map(id => PROVIDERS[id].baseUrl);
     if (apiKey && !providerUrls.includes(baseUrl.replace(/\/+$/, ''))) throw new Error('Selecciona una URL oficial para el proveedor alojado.');
   }
