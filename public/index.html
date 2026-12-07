@@ -8,7 +8,7 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23d1f48b'/%3E%3Ctext x='16' y='23' text-anchor='middle' font-family='Arial' font-size='20' font-weight='700' fill='%2317221e'%3EN%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="/style.css">
 </head>
-<body>
+<body data-mobile-view="chat">
   <a class="skip-link" href="#browser-stage">Saltar a la pantalla del navegador</a>
   <div class="app-shell">
     <aside class="rail" aria-label="Navegación principal">
@@ -23,7 +23,7 @@
       <div class="user-avatar" title="Sesión local" aria-hidden="true">DM</div>
     </aside>
 
-    <main class="workspace">
+    <main id="browser-panel" class="workspace">
       <header class="workspace-header">
         <div class="workspace-title">
           <div class="eyebrow">ESPACIO DE TRABAJO <span class="slash">/</span> NAVEGADOR</div>
@@ -156,9 +156,13 @@
         <div class="welcome-card">
           <div class="welcome-icon" aria-hidden="true">✦</div>
           <h3>Habla conmigo o pídeme una tarea</h3>
-          <p>Puedo conversar, explicarte cosas y también actuar en el navegador: abrir webs, buscar, rellenar formularios y comprobar resultados.</p>
-          <div class="welcome-example">“Hola, ¿qué puedes hacer?” · “Abre Wikipedia y dime cuándo se fundó Bogotá”</div>
+          <p>Escribe una tarea. Puedes ver el avance aquí y abrir el navegador sin salir de esta sesión.</p>
+          <div class="welcome-example">El panel muestra las acciones disponibles cuando termine de conectar.</div>
         </div>
+      </div>
+      <div id="chat-progress" class="chat-progress" hidden>
+        <span id="chat-progress-text" role="status"></span>
+        <button type="button" id="chat-open-browser">Ver navegador</button>
       </div>
       <div class="chat-bottom">
         <div class="typing-indicator" id="typing-indicator" hidden><span class="typing-dot"></span> El asistente está pensando…</div>
@@ -178,6 +182,10 @@
         <div class="privacy-note">Tus agentes actúan en el navegador visible. La interfaz refleja solo lo que confirma el servidor.</div>
       </div>
     </aside>
+    <nav class="mobile-tabs" aria-label="Vistas de trabajo">
+      <button id="mobile-chat-tab" type="button" aria-controls="chat-panel" aria-pressed="true"><span aria-hidden="true">▤</span> Chat</button>
+      <button id="mobile-browser-tab" type="button" aria-controls="browser-panel" aria-pressed="false"><span aria-hidden="true">◫</span> Navegador</button>
+    </nav>
   </div>
 
   <div id="settings-modal" class="modal-backdrop" hidden>

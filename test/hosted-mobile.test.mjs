@@ -23,11 +23,12 @@ test('demo alojada: contraseña, interfaz móvil, toque, escritura y confirmaci�
     assert.equal((await getState()).apiToken,undefined);
     const settings = await context.request.post(app.baseUrl+'/api/settings',{data:{}});
     assert.equal(settings.status(), 404);
-    await page.locator('#rail-chat').tap();
+    await page.locator('#mobile-chat-tab').tap();
     await page.locator('#demo-button').tap();
     const task = await waitFor(async () => (await getState()).tasks.find(t=>t.status==='done'),{timeoutMs:30000});
     assert.match(JSON.stringify(task.result), /Solicitud guardada/i);
     assert.equal((await getState()).tasks.length,1);
+    await page.locator('#mobile-browser-tab').tap();
     await page.locator('#control-button').tap();
     await page.locator('#mobile-keyboard-input').waitFor({state:'visible'});
     await page.locator('#expand-button').tap();

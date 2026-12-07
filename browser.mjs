@@ -87,7 +87,16 @@ for (const [address, bits] of [['0.0.0.0',8],['10.0.0.0',8],['100.64.0.0',10],['
 async function startHostedProxy(config) {
   const sockets = new Set();
   const track = socket => { sockets.add(socket); socket.once('close', () => sockets.delete(socket)); };
-  const proxy = http.createServer((_req, res) => { res.writeHead(403); res.end(); });
+  const proxy = http.createServer((req, res) => {
+    // El proxy no sale por HTTP. Solo sirve estas dos vistas estáticas propias.
+    const page = req.url === config.startUrl ? 'inicio.html' : req.url === config.demo.url ? 'demo.html' : null;
+    if (!page || !['GET','HEAD'].includes(req.method)) { res.writeHead(403); return res.end(); }
+    try {
+      const body = fs.readFileSync(path.join(config.publicDir, page));
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+      return res.end(req.method === 'HEAD' ? undefined : body);
+    } catch { res.writeHead(404); return res.end(); }
+  });
   proxy.on('connection', track);
   proxy.on('connect', async (req, socket, bytes) => {
     socket.on('error', () => socket.destroy());
@@ -1292,9 +1301,9 @@ export class BrowserController {
     return this.run(async () => {
       const page = await this.prepare();
       const url = normalizeUrl(input, this.config, { search });
-      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: this.config.limits.navTimeout });
+      const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: this.config.limits.navTimeout });
       await this.syncPage();
-      return { url: page.url(), title: this.titles.get(page) || '' };
+      return { url: page.url(), title: this.titles.get(page) || '', status: response?.status() ?? null };
     });
   }
 

@@ -345,7 +345,9 @@ function renderHeader(state) {
   if (state.hostedReadOnly) byId('real-test-button').textContent = 'Abrir sitio autorizado ↗';
   byId('demo-ai-button').hidden = Boolean(hosted);
   byId('file-input').closest('.upload-row').hidden = Boolean(hosted);
-  byId('chat-form').hidden = Boolean(state.hostedDemo || (state.hostedReadOnly && !state.configured));
+  byId('chat-form').hidden = Boolean(state.hostedDemo);
+  byId('demo-button').hidden = Boolean(state.hostedReadOnly);
+  renderChatProgress(state);
   byId('chat-settings').hidden = Boolean(hosted);
   byId('rail-settings').hidden = Boolean(hosted);
   byId('settings-button').hidden = Boolean(hosted);
@@ -363,10 +365,12 @@ function renderHeader(state) {
     ? 'Esperando tu control…'
     : active
       ? (active.assistant ? 'Escribiendo…' : 'Trabajando en el navegador…')
-      : state.configured ? 'Listo para conversar y navegar' : state.hostedDemo ? 'Formulario de prueba · sin IA' : 'IA sin configurar';
+      : state.configured ? 'Listo para conversar y navegar' : state.hostedReadOnly ? 'Navegación de solo lectura' : state.hostedDemo ? 'Formulario de prueba · sin IA' : 'IA sin configurar';
   byId('typing-indicator').hidden = !(active && active.assistant);
   byId('chat-hint').hidden = Boolean(hosted || state.configured);
-  byId('chat-input').placeholder = state.configured
+  byId('chat-input').placeholder = state.hostedReadOnly && !state.configured
+    ? 'Escribe «Abre ParqueoPro»…'
+    : state.configured
     ? 'Escríbeme lo que necesites: conversar o pedir una tarea...'
     : 'Configura la IA para pedir tareas… o usa la demo de abajo';
 }
@@ -494,11 +498,41 @@ function renderTabs(state) {
   }
 }
 
+function renderChatProgress(state) {
+  const task = state.tasks?.find(item => item.id === state.activeTaskId)
+    || state.tasks?.find(item => item.status === 'queued');
+  const progress = byId('chat-progress');
+  progress.hidden = !task;
+  if (task) byId('chat-progress-text').textContent = (state.mode === 'manual' ? 'Control manual' : TASK_LABELS[task.status] || 'En curso') + ': ' + task.text;
+}
+
+const compactLayout = matchMedia('(max-width: 900px)');
+function setMobileView(selection) {
+  if (document.body.classList.contains('focus-mode') && selection === 'chat') setFocusMode(false);
+  if (selection === 'browser' && document.activeElement === chatInput) chatInput.blur();
+  document.body.dataset.mobileView = selection;
+  byId('mobile-chat-tab').setAttribute('aria-pressed', String(selection === 'chat'));
+  byId('mobile-browser-tab').setAttribute('aria-pressed', String(selection === 'browser'));
+  if (selection === 'chat' && compactLayout.matches) requestAnimationFrame(() => { messagesBox.scrollTop = messagesBox.scrollHeight; });
+}
+byId('mobile-chat-tab').addEventListener('click', () => setMobileView('chat'));
+byId('mobile-browser-tab').addEventListener('click', () => setMobileView('browser'));
+byId('chat-open-browser').addEventListener('click', () => {
+  if (compactLayout.matches) setMobileView('browser');
+  else byId('browser-card').scrollIntoView({block:'nearest'});
+});
+function fitMobileViewport() {
+  if (window.visualViewport?.scale === 1) document.documentElement.style.setProperty('--mobile-height', Math.round(window.visualViewport.height) + 'px');
+}
+window.visualViewport?.addEventListener('resize', fitMobileViewport);
+fitMobileViewport();
+
 function renderMessages(state) {
   const list = Array.isArray(state.messages) ? state.messages : [];
   const key = list.map(message => message.id).join('|');
-  if (key === view.messagesKey) return;
-  view.messagesKey = key;
+  const displayKey = key || (state.hostedReadOnly ? 'empty-hosted-' + state.configured : 'empty-local');
+  if (displayKey === view.messagesKey) return;
+  view.messagesKey = displayKey;
   const nearBottom = messagesBox.scrollHeight - messagesBox.scrollTop - messagesBox.clientHeight < 140;
   messagesBox.replaceChildren();
   if (!list.length) messagesBox.append(buildWelcome());
@@ -516,10 +550,13 @@ function buildWelcome() {
   const title = document.createElement('h3');
   title.textContent = 'Habla conmigo o pídeme una tarea';
   const description = document.createElement('p');
-  description.textContent = 'Puedo conversar, explicarte cosas y también actuar en el navegador: abrir webs, buscar, rellenar formularios y comprobar resultados.';
+  description.textContent = view.state?.hostedReadOnly
+    ? 'Puedo abrir sitios autorizados y comprobar qué página cargó. Usa «Navegador» para ver la pantalla sin salir del chat. Esta instalación es de solo lectura.'
+    : 'Escribe una tarea y sigue el resultado aquí. Usa «Navegador» para ver la pantalla.';
   const example = document.createElement('div');
   example.className = 'welcome-example';
-  example.textContent = '“Hola, ¿qué puedes hacer?” · “Abre Wikipedia y dime cuándo se fundó Bogotá”';
+  const first = view.state?.allowedWebHosts?.[0];
+  example.textContent = first ? 'Prueba: «Abre ' + first + '» o «¿Qué página está abierta?»' : 'Prueba: «Hola, ¿qué puedes hacer?»';
   card.append(icon, title, description, example);
   return card;
 }
@@ -1022,6 +1059,7 @@ async function createTask(payload, successText) {
   if (result?.task && view.state) {
     view.state.tasks = mergeById(view.state.tasks, result.task, 30);
     renderTasks(view.state);
+    renderChatProgress(view.state);
   }
   toast(successText || 'Tarea añadida a la cola.', 'success', 3200);
   return result?.task || null;
@@ -1153,7 +1191,7 @@ stage.addEventListener('pointerup', event => {
   });
 });
 stage.addEventListener('pointercancel', () => { touch = null; });
-byId('rail-chat').addEventListener('click', () => byId('chat-panel').scrollIntoView({ block: 'start' }));
+byId('rail-chat').addEventListener('click', () => setMobileView('chat'));
 byId('mobile-keyboard').addEventListener('submit', event => {
   event.preventDefault();
   const input = byId('mobile-keyboard-input');
@@ -1328,18 +1366,25 @@ byId('chat-form').addEventListener('submit', event => {
     text = text.split(secret).join('[CONTRASEÑA OCULTA]');
     chatInput.value = text;
   }
-  if (!view.state?.configured) {
+  const hostedChat = Boolean(view.state?.hostedReadOnly && !view.state?.configured);
+  if (!view.state?.configured && !hostedChat) {
     openSettings(true);
     toast('Solo falta tu clave API: pégala en Ajustes y pulsa «Guardar y probar conexión». La navegación y la demo ya funcionan sin clave.', 'info', 6500);
     return;
   }
+  const send = byId('chat-form').querySelector('button[type=submit]');
+  if (send.disabled) return;
+  send.disabled = true;
   safe(async () => {
     try {
-      await createTask({ text, assistant: true }, 'Mensaje enviado al asistente.');
-      chatInput.value = '';
+      await createTask({ text, assistant: !hostedChat, hostedChat }, 'Mensaje enviado.');
+      if (chatInput.value.trim() === text) chatInput.value = '';
+      if (compactLayout.matches) chatInput.blur();
     } catch (error) {
-      maybeOpenSettings(error);
+      if (!hostedChat) maybeOpenSettings(error);
       throw error;
+    } finally {
+      send.disabled = false;
     }
   });
 });
@@ -1355,7 +1400,8 @@ chatInput.addEventListener('keydown', event => {
 byId('real-test-button').addEventListener('click', () => safe(async () => {
   const host = view.state?.allowedWebHosts?.[0];
   await navigate(host ? 'https://' + host + '/' : 'https://example.com');
-  toast('Navegación real abierta. Configura la IA para que el agente haga tareas solo.', 'success', 5200);
+  if (compactLayout.matches) setMobileView('browser');
+  toast('Navegación real abierta.', 'success', 3600);
 }));
 
 byId('demo-button').addEventListener('click', () => safe(async () => {

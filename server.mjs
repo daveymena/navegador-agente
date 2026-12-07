@@ -256,14 +256,15 @@ async function worker() {
       task.steps = 0;
       emitTask(task);
       changed();
-      if (!task.assistant) message('Sistema', 'Tarea iniciada: ' + task.text, 'Sistema', 'task');
+      if (!task.assistant && !task.hostedChat) message('Sistema', 'Tarea iniciada: ' + task.text, 'Sistema', 'task');
       try {
-        if (task.assistant) await runAssistantTask(task, activeAbort.signal);
+        if (task.hostedChat) await runHostedChatTask(task, activeAbort.signal);
+        else if (task.assistant) await runAssistantTask(task, activeAbort.signal);
         else if (task.demo) await runDemoTask(task, activeAbort.signal);
         else await runAgentTask(task, activeAbort.signal);
         if (task.cancelled) throw new AgentError('Tarea cancelada.', 'cancelled');
         task.status = 'done';
-        if (!task.assistant) message('Sistema', 'Tarea completada.', 'Sistema', 'done');
+        if (!task.assistant && !task.hostedChat) message('Sistema', 'Tarea completada.', 'Sistema', 'done');
       } catch (error) {
         if (task.cancelled || error.code === 'cancelled' || activeAbort.signal.aborted) {
           task.status = 'cancelled';
@@ -297,9 +298,16 @@ async function worker() {
   }
 }
 
-function enqueueTask({ text, startUrl = null, demo = false, useAI = false, maxSteps = null, assistant = false }) {
+function enqueueTask({ text, startUrl = null, demo = false, useAI = false, maxSteps = null, assistant = false, hostedChat = false }) {
   const clean = String(text || '').trim().slice(0, 2000);
   if (!clean) throw Object.assign(new Error('Escribe una tarea.'), { status: 400 });
+  if (hostedChat) {
+    if (!config.hostedReadOnly || demo || useAI || assistant || startUrl) throw Object.assign(new Error('Este modo de chat no está disponible.'), { status: 400 });
+    if (state.mode === 'manual') throw Object.assign(new Error('Devuelve el control al agente antes de enviar una tarea.'), { status: 409 });
+    const existing = state.tasks.find(task => task.hostedChat && !task.cancelled && task.text === clean && ['queued', 'running'].includes(task.status));
+    if (existing) return existing;
+    if (state.tasks.filter(task => task.status === 'queued').length >= 10) throw Object.assign(new Error('Hay demasiadas tareas en cola. Espera un momento.'), { status: 409 });
+  }
   if (config.hostedDemo && (!demo || useAI || assistant)) throw Object.assign(new Error('Esta instancia solo ejecuta la demo del formulario sin IA.'), { status: 403 });
   if (assistant && activeTask && state.mode === 'manual' && !activeTask.cancelled && activeBrowserInput) {
     state.memory = resumePausedTask(activeTask, activeBrowserInput, clean, state.memory);
@@ -320,7 +328,7 @@ function enqueueTask({ text, startUrl = null, demo = false, useAI = false, maxSt
     message('Sistema', 'Detuve la acción en curso para incorporar tu corrección. Retomaré desde el último paso guardado.', 'Sistema', 'resume');
   }
   if (demo && useAI && !llm.configured) throw Object.assign(new Error('Configura una clave de API para usar el planificador con IA.'), { status: 400 });
-  if ((!demo || assistant) && !llm.configured) throw Object.assign(new Error('Solo falta la clave API: pégala en Ajustes. La demo local funciona sin clave.'), { status: 400 });
+  if (!hostedChat && (!demo || assistant) && !llm.configured) throw Object.assign(new Error('Solo falta la clave API: pégala en Ajustes. La demo local funciona sin clave.'), { status: 400 });
   if (!demo && !assistant && !config.allowExternal) throw Object.assign(new Error('Esta instalación ejecuta solo la demo aislada.'), { status: 400 });
   if (startUrl) normalizeUrl(startUrl, config);
   const requestedSteps = Number(maxSteps);
@@ -330,7 +338,8 @@ function enqueueTask({ text, startUrl = null, demo = false, useAI = false, maxSt
     startUrl: startUrl || null,
     demo: Boolean(demo),
     assistant: Boolean(assistant),
-    engine: assistant ? 'assistant' : demo ? (useAI ? 'llm' : 'rules') : 'agent',
+    hostedChat: Boolean(hostedChat),
+    engine: hostedChat ? 'hosted-chat' : assistant ? 'assistant' : demo ? (useAI ? 'llm' : 'rules') : 'agent',
     maxSteps: Number.isFinite(requestedSteps) && requestedSteps > 0 ? Math.max(1, Math.min(300, requestedSteps)) : null,
     status: 'queued',
     createdAt: Date.now(),
@@ -553,6 +562,56 @@ async function runDemoTask(task, signal) {
   addStep({ actor: 'Verificador', action: 'verify', summary: evidence, status: 'ok' });
   task.result = { success: true, summary: 'Formulario de demostración completado.', evidence };
   emitTask(task);
+}
+
+// Chat acotado del servicio de lectura cuando no hay proveedor configurado.
+function cleanChatText(text) {
+  return text.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase()
+    .replace(/^[¿¡\s]+|[?!.\s]+$/g, '').replace(/\s+/g, ' ');
+}
+
+async function runHostedChatTask(task, signal) {
+  const text = cleanChatText(task.text);
+  const say = (summary, evidence = '', kind = 'chat') => {
+    if (signal.aborted) throw new AgentError('Tarea cancelada.', 'cancelled');
+    task.result = { success: true, summary, evidence };
+    message('agent', summary, 'Asistente', kind);
+  };
+  const info = browser.state;
+  if (/^(que (pagina|sitio) (esta abiert[oa]|abriste|ves)|dime (el )?titulo( de la pagina( actual)?)?|cual es (el titulo|la pagina actual))$/.test(text)) {
+    if (!info.ready || !info.title || !info.url) return say('Todavía no hay una página abierta. Prueba «Abre ParqueoPro».');
+    return say('Ahora está abierta «' + info.title + '».', info.url);
+  }
+  const capitalized = task.text.replace(/^[¿¡\s]+|[?!.\s]+$/g, '').trim();
+  const command = /^(?:(?:por favor,? )?abre|abrir|entra (?:en|a)|ir a|mu[eé]strame|muestra|visita)\s+/i;
+  const open = command.exec(capitalized);
+  if (!open) return say('En esta instalación puedo abrir sitios autorizados o decirte qué página está abierta. No puedo publicar ni modificar sitios.');
+  const target = capitalized.slice(open[0].length).trim().replace(/,?\s+por favor$/i, '');
+  const keyword = cleanChatText(target);
+  const host = [...config.allowedHosts].find(value => {
+    const label = value.split('.')[0];
+    return [value,label,label.replace(/pro$/,''),...(label === 'rapicreditos' ? ['kredit','rapicredito'] : [])].includes(keyword);
+  });
+  const requested = /^(inicio|(?:la )?pagina de inicio|el inicio)$/.test(keyword) ? config.startUrl
+    : host ? 'https://' + host + '/' : /^(?:https:\/\/)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/[^\s]*)?$/i.test(target) ? target : '';
+  if (!requested) return say('No reconocí un sitio autorizado. Escribe «Abre ParqueoPro» o una dirección permitida.');
+  let url;
+  try { url = normalizeUrl(requested, config, { search: false }); }
+  catch (error) { throw new AgentError(error.message, 'blocked_url'); }
+  if (signal.aborted) throw new AgentError('Tarea cancelada.', 'cancelled');
+  if (state.mode === 'manual') throw new AgentError('Devuelve el control antes de abrir otra página.', 'manual_control');
+  const label = new URL(url).host;
+  addStep({ actor:'Navegador', action:'abrir', summary:'Abriendo ' + label, status:'info' });
+  message('agent', 'Estoy abriendo ' + label + '. Puedes ver el monitor sin perder este chat.', 'Asistente', 'progress');
+  await startBrowser();
+  if (signal.aborted) throw new AgentError('Tarea cancelada.', 'cancelled');
+  if (state.mode === 'manual') throw new AgentError('Devuelve el control antes de abrir otra página.', 'manual_control');
+  const result = await browser.navigate(url, { search:false });
+  if (!(result.status >= 200 && result.status < 400) || !result.title) throw new AgentError('La página no confirmó una carga válida.', 'not_verified');
+  syncBrowserState();
+  void captureFrame();
+  addStep({ actor:'Verificador', action:'confirmar', summary:result.title, status:'ok' });
+  say('Abrí «' + result.title + '». Está en el monitor.', result.url, 'done');
 }
 
 // ---------------------------------------------------------------- navegación / control
@@ -976,6 +1035,7 @@ async function internalRoutes(req, res, url) {
       demo: input.demo === true,
       useAI: input.useAI === true,
       assistant: input.assistant === true,
+      hostedChat: input.hostedChat === true,
       startUrl: input.startUrl || null,
       maxSteps: input.maxSteps
     });
