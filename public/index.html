@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0e1422">
   <title>Navegador Agente · Control en vivo</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23d1f48b'/%3E%3Ctext x='16' y='23' text-anchor='middle' font-family='Arial' font-size='20' font-weight='700' fill='%2317221e'%3EN%3C/text%3E%3C/svg%3E">
@@ -17,6 +17,7 @@
       <button class="rail-button active" id="rail-browser" type="button" title="Navegador" aria-label="Ir al navegador">◫</button>
       <button class="rail-button" id="rail-steps" type="button" title="Pasos del agente" aria-label="Ir a los pasos del agente">≡</button>
       <button class="rail-button" id="rail-activity" type="button" title="Actividad y tareas" aria-label="Ir a la actividad">▤</button>
+      <button class="rail-button mobile-chat-shortcut" id="rail-chat" type="button" aria-label="Ir al chat">💬</button>
       <div class="rail-spacer" aria-hidden="true"></div>
       <button class="rail-button" id="rail-settings" type="button" title="Configuración" aria-label="Abrir configuración">⚙</button>
       <div class="user-avatar" title="Sesión local" aria-hidden="true">DM</div>
@@ -101,6 +102,11 @@
           </div>
           <button id="control-button" class="control-button" type="button" aria-pressed="false">✋ <span>Tomar control</span></button>
         </div>
+        <form id="mobile-keyboard" class="mobile-keyboard" hidden>
+          <label class="sr-only" for="mobile-keyboard-input">Texto para el campo seleccionado en el navegador</label>
+          <input id="mobile-keyboard-input" placeholder="Escribe en el campo seleccionado" autocomplete="off" enterkeyhint="send">
+          <button type="submit">Escribir</button>
+        </form>
       </section>
 
       <div class="below-browser">
@@ -133,7 +139,7 @@
       </div>
     </main>
 
-    <aside class="chat-panel" aria-label="Chat con agentes">
+    <aside id="chat-panel" class="chat-panel" aria-label="Chat con agentes">
       <div class="chat-header">
         <div class="chat-heading">
           <div class="agent-logo" aria-hidden="true">✦</div>
@@ -246,3 +252,4 @@
   <script type="module" src="/app.js"></script>
 </body>
 </html>
+

@@ -160,8 +160,11 @@ function publicState({ includeToken = false } = {}) {
     persistKey: Boolean(config.persistLlmKey),
     allowPasswords: Boolean(config.allowPasswords),
     realBrowsing: config.allowExternal,
+    hostedDemo: config.hostedDemo,
+    hostedReadOnly: config.hostedReadOnly,
+    allowedWebHosts: config.hostedReadOnly ? [...config.allowedHosts] : [],
     startUrl: config.startUrl,
-    ...(includeToken ? { apiToken: config.apiToken } : {}),
+    ...(includeToken && !config.hostedDemo && !config.hostedReadOnly ? { apiToken: config.apiToken } : {}),
     activeTaskId: state.activeTaskId,
     memory: state.memory ? { objective: state.memory.objective, url: state.memory.url, status: state.memory.status, updatedAt: state.memory.updatedAt } : null,
     limits: {
@@ -291,6 +294,7 @@ async function worker() {
 function enqueueTask({ text, startUrl = null, demo = false, useAI = false, maxSteps = null, assistant = false }) {
   const clean = String(text || '').trim().slice(0, 2000);
   if (!clean) throw Object.assign(new Error('Escribe una tarea.'), { status: 400 });
+  if (config.hostedDemo && (!demo || useAI || assistant)) throw Object.assign(new Error('Esta instancia solo ejecuta la demo del formulario sin IA.'), { status: 403 });
   if (assistant && activeTask && state.mode === 'manual' && !activeTask.cancelled && activeBrowserInput) {
     state.memory = resumePausedTask(activeTask, activeBrowserInput, clean, state.memory);
     message('user', clean, 'Usuario', 'user');
@@ -923,7 +927,7 @@ async function internalRoutes(req, res, url) {
     try {
       result = await browser.navigate(input.url, { search: true });
     } catch (error) {
-      if (!networkNavigationFailure(error)) throw error;
+      if (config.hostedReadOnly || !networkNavigationFailure(error)) throw error;
       const query = String(input.url || '').replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/\/+$/, '').trim();
       result = await browser.navigate('https://duckduckgo.com/?q=' + encodeURIComponent(query), { search: false });
       result.fallback = true;
@@ -1237,6 +1241,9 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && pathname === '/healthz') {
       return json(res, 200, { ok: true, version: VERSION });
     }
+    if ((config.hostedDemo || config.hostedReadOnly) && (pathname.startsWith('/api/v1/') || pathname.startsWith('/api/settings') || pathname === '/api/browser/upload')) {
+      return fail(res, 404, 'Ruta no disponible en la demo.');
+    }
     if (pathname.startsWith('/api/v1/')) {
       return await apiRoutes(req, res, url);
     }
@@ -1301,7 +1308,7 @@ server.listen(config.port, config.host, () => {
   console.log('  Navegador Agente v' + VERSION + ' · ' + address);
   console.log('  Modo: ' + (config.allowExternal ? 'navegación real' : 'demo aislado') + ' · Chrome ' + (config.chrome.headless ? 'headless' : 'visible'));
   console.log('  IA: ' + (llm.configured ? providerInfo(config).name + ' · ' + config.llm.model : 'sin clave (demo local disponible)'));
-  console.log('  API v1: Authorization: Bearer ' + config.apiToken);
+  if (!config.hostedDemo && !config.hostedReadOnly) console.log('  API v1: disponible; consulta el token en Ajustes.');
   console.log('  Token guardado en: ' + config.tokenFile);
   console.log('');
   if (config.autoStartBrowser) {
@@ -1326,3 +1333,4 @@ process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('unhandledRejection', error => console.error('Promesa rechazada:', error?.message || error));
 
 export { server, browser, config, state };
+

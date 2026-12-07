@@ -340,8 +340,17 @@ function renderHeader(state) {
     ? 'El agente está pausado y la pantalla responde a tu control.'
     : 'El agente controla el navegador. Toma el control para intervenir.';
   const real = state.realBrowsing !== false;
+  const hosted = state.hostedDemo || state.hostedReadOnly;
+  byId('real-test-button').hidden = !real;
+  if (state.hostedReadOnly) byId('real-test-button').textContent = 'Abrir sitio autorizado ↗';
+  byId('demo-ai-button').hidden = Boolean(hosted);
+  byId('file-input').closest('.upload-row').hidden = Boolean(hosted);
+  byId('chat-form').hidden = Boolean(state.hostedDemo || (state.hostedReadOnly && !state.configured));
+  byId('chat-settings').hidden = Boolean(hosted);
+  byId('rail-settings').hidden = Boolean(hosted);
+  byId('settings-button').hidden = Boolean(hosted);
   const realBadge = byId('real-badge');
-  realBadge.textContent = real ? 'NAVEGADOR REAL' : 'DEMO AISLADA';
+  realBadge.textContent = state.hostedReadOnly ? 'WEB · SOLO LECTURA' : real ? 'NAVEGADOR REAL' : 'DEMO AISLADA';
   realBadge.className = 'real-badge ' + (real ? 'real' : 'demo');
   realBadge.title = real
     ? 'Chrome real con navegación externa permitida.'
@@ -354,9 +363,9 @@ function renderHeader(state) {
     ? 'Esperando tu control…'
     : active
       ? (active.assistant ? 'Escribiendo…' : 'Trabajando en el navegador…')
-      : state.configured ? 'Listo para conversar y navegar' : 'IA sin configurar';
+      : state.configured ? 'Listo para conversar y navegar' : state.hostedDemo ? 'Formulario de prueba · sin IA' : 'IA sin configurar';
   byId('typing-indicator').hidden = !(active && active.assistant);
-  byId('chat-hint').hidden = Boolean(state.configured);
+  byId('chat-hint').hidden = Boolean(hosted || state.configured);
   byId('chat-input').placeholder = state.configured
     ? 'Escríbeme lo que necesites: conversar o pedir una tarea...'
     : 'Configura la IA para pedir tareas… o usa la demo de abajo';
@@ -410,6 +419,7 @@ function renderBrowser(state) {
     ? 'El agente se reanudará y volverá a controlar el navegador.'
     : 'Pausa al agente y te cede la pantalla para interactuar.';
   manualTools.hidden = !manual;
+  byId('mobile-keyboard').hidden = !(manual && ready);
 }
 
 function paintFrame() {
@@ -1115,9 +1125,51 @@ byId('open-browser').addEventListener('click', () => safe(async () => {
   focusStage();
 }));
 
+// Un toque ejecuta un clic; un gesto desplaza sin activar el control debajo.
+let touch = null;
+stage.addEventListener('pointerdown', event => {
+  if (event.pointerType !== 'touch' || !event.isPrimary || !canUseKeyboard()) return;
+  const point = stagePoint(event);
+  if (!point) return;
+  touch = { id: event.pointerId, point, x: event.clientX, y: event.clientY };
+  stage.setPointerCapture(event.pointerId);
+});
+stage.addEventListener('pointerup', event => {
+  if (touch?.id !== event.pointerId) return;
+  const start = touch;
+  touch = null;
+  if (!canUseKeyboard()) return;
+  const dx = start.x - event.clientX;
+  const dy = start.y - event.clientY;
+  safe(async () => {
+    if (Math.hypot(dx, dy) < 8) {
+      await api('/api/browser/command', { kind: 'click', ...start.point });
+    } else {
+      await api('/api/browser/command', { kind: 'move', ...start.point });
+      if (canUseKeyboard()) await api('/api/browser/command', {
+        kind: 'scroll', deltaX: Math.round(dx * 2), deltaY: Math.round(dy * 2)
+      });
+    }
+  });
+});
+stage.addEventListener('pointercancel', () => { touch = null; });
+byId('rail-chat').addEventListener('click', () => byId('chat-panel').scrollIntoView({ block: 'start' }));
+byId('mobile-keyboard').addEventListener('submit', event => {
+  event.preventDefault();
+  const input = byId('mobile-keyboard-input');
+  if (!canUseKeyboard() || !input.value) return;
+  const text = input.value;
+  safe(async () => {
+    await api('/api/browser/command', { kind: 'type', text });
+    if (input.value === text) input.value = '';
+    input.blur();
+  });
+});
+
 // Interacción sobre la pantalla (solo modo manual)
 // Se usan eventos de puntero con mouse down/up para permitir clics, arrastrar y seleccionar texto.
 stage.addEventListener('pointerdown', event => {
+  if (event.pointerType === 'touch') return;
   if (!canUseKeyboard()) {
     toast('Pulsa «Tomar control» para hacer clic o escribir dentro de la página.', 'info', 4600);
     return;
@@ -1134,7 +1186,7 @@ stage.addEventListener('pointerdown', event => {
 });
 
 stage.addEventListener('pointermove', event => {
-  if (!canUseKeyboard()) return;
+  if (event.pointerType === 'touch' || !canUseKeyboard()) return;
   const point = stagePoint(event);
   if (!point) {
     hideCursor();
@@ -1293,7 +1345,7 @@ byId('chat-form').addEventListener('submit', event => {
 });
 byId('chat-configure').addEventListener('click', () => openSettings(true));
 chatInput.addEventListener('keydown', event => {
-  if (event.key === 'Enter' && !event.shiftKey) {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
     byId('chat-form').requestSubmit();
   }
@@ -1301,7 +1353,8 @@ chatInput.addEventListener('keydown', event => {
 
 // Pruebas rápidas
 byId('real-test-button').addEventListener('click', () => safe(async () => {
-  await navigate('https://example.com');
+  const host = view.state?.allowedWebHosts?.[0];
+  await navigate(host ? 'https://' + host + '/' : 'https://example.com');
   toast('Navegación real abierta. Configura la IA para que el agente haga tareas solo.', 'success', 5200);
 }));
 
@@ -1530,3 +1583,4 @@ document.addEventListener('visibilitychange', () => {
 
 setConnected(false);
 connect();
+

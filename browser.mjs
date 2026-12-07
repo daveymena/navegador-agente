@@ -1,6 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import net from 'node:net';
+import http from 'node:http';
+import { lookup } from 'node:dns/promises';
 
 const require = createRequire(import.meta.url);
 const SEARCH_URL = 'https://duckduckgo.com/?q=';
@@ -52,6 +55,9 @@ export function normalizeUrl(input, config, { search = false } = {}) {
     return SEARCH_URL + encodeURIComponent(raw.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/\/+$/, '').trim());
   }
   if (url.username || url.password) throw new BrowserError('No incluyas credenciales en la dirección.', 'blocked_credentials');
+  if (config?.hostedReadOnly && !hostedUrlAllowed(url, config)) {
+    throw new BrowserError('Este sitio no está autorizado en el servicio alojado.', 'host_not_allowed');
+  }
   if (config && !config.allowPrivate && isPrivateHost(url.hostname)) {
     let ownHost = '';
     try { ownHost = new URL(config.startUrl || config.demo.url).host; } catch {}
@@ -66,6 +72,46 @@ export function normalizeUrl(input, config, { search = false } = {}) {
     }
   }
   return url.href;
+}
+
+function hostedUrlAllowed(url, config) {
+  if (url.href === config.startUrl || url.href === config.demo.url) return true;
+  return url.protocol === 'https:' && !url.port && !url.username && !url.password && config.allowedHosts.has(url.hostname);
+}
+
+const blockedIPv4 = new net.BlockList();
+for (const [address, bits] of [['0.0.0.0',8],['10.0.0.0',8],['100.64.0.0',10],['127.0.0.0',8],['169.254.0.0',16],['172.16.0.0',12],['192.0.0.0',24],['192.168.0.0',16],['198.18.0.0',15],['224.0.0.0',3]]) {
+  blockedIPv4.addSubnet(address, bits, 'ipv4');
+}
+
+async function startHostedProxy(config) {
+  const sockets = new Set();
+  const track = socket => { sockets.add(socket); socket.once('close', () => sockets.delete(socket)); };
+  const proxy = http.createServer((_req, res) => { res.writeHead(403); res.end(); });
+  proxy.on('connection', track);
+  proxy.on('connect', async (req, socket, bytes) => {
+    socket.on('error', () => socket.destroy());
+    const host = String(req.url || '').replace(/:443$/, '').toLowerCase();
+    if (req.url.toLowerCase() !== host + ':443' || !config.allowedHosts.has(host)) return socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+    try {
+      const addresses = await lookup(host, { family: 4, all: true });
+      if (socket.destroyed) return;
+      if (!addresses.length || addresses.some(a => blockedIPv4.check(a.address, 'ipv4'))) return socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+      const target = net.connect(443, addresses[0].address);
+      track(target);
+      target.setTimeout(30000, () => target.destroy());
+      target.on('error', () => socket.destroy());
+      socket.on('close', () => target.destroy());
+      target.on('close', () => socket.destroy());
+      target.once('connect', () => {
+        socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        if (bytes.length) target.write(bytes);
+        socket.pipe(target).pipe(socket);
+      });
+    } catch { socket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n'); }
+  });
+  await new Promise((resolve, reject) => { proxy.once('error', reject); proxy.listen(0, '127.0.0.1', resolve); });
+  return { address: 'http://127.0.0.1:' + proxy.address().port, close: () => { for (const s of sockets) s.destroy(); proxy.close(); } };
 }
 
 function sanitizeFileName(name) {
@@ -274,11 +320,12 @@ export class BrowserController {
     const options = {
       headless: this.config.chrome.headless,
       viewport: { width: 1280, height: 800 },
-      acceptDownloads: true,
-      ignoreHTTPSErrors: true,
+      acceptDownloads: !this.config.hostedReadOnly,
+      ignoreHTTPSErrors: !this.config.hostedReadOnly,
+      ...(this.config.hostedReadOnly ? { serviceWorkers: 'block' } : {}),
       args: [
         '--disable-dev-shm-usage',
-        '--disable-blink-features=AutomationControlled',
+        ...(!this.config.hostedReadOnly ? ['--disable-blink-features=AutomationControlled'] : ['--disable-quic', '--disable-background-networking', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp']),
         '--no-first-run',
         '--no-default-browser-check',
         '--disable-background-timer-throttling',
@@ -289,6 +336,10 @@ export class BrowserController {
     if (this.config.chrome.executablePath) options.executablePath = this.config.chrome.executablePath;
     else if (this.config.chrome.channel && this.config.chrome.channel !== 'chromium') options.channel = this.config.chrome.channel;
 
+    if (this.config.hostedReadOnly) {
+      this.hostedProxy ||= await startHostedProxy(this.config);
+      options.proxy = { server: this.hostedProxy.address };
+    }
     const launch = async opts => {
       return chromium.launchPersistentContext(this.config.profileDir, opts);
     };
@@ -327,6 +378,15 @@ export class BrowserController {
       this.streaming = false;
       this.onChange();
     });
+    if (this.config.hostedReadOnly) {
+      await context.routeWebSocket('**/*', ws => ws.close());
+      await context.route('**/*', route => {
+        const request = route.request();
+        const url = new URL(request.url());
+        const allowed = ['GET', 'HEAD'].includes(request.method()) && hostedUrlAllowed(url, this.config);
+        return allowed ? route.continue() : route.abort('blockedbyclient');
+      });
+    }
     if (!this.config.allowExternal) {
       await context.route('**/*', route => {
         const url = route.request().url();
@@ -358,6 +418,7 @@ export class BrowserController {
   }
 
   async stop() {
+    if (this.hostedProxy) { this.hostedProxy.close(); this.hostedProxy = null; }
     await this.stopStreaming();
     const context = this.context;
     this.context = null;
@@ -502,6 +563,9 @@ export class BrowserController {
     return this.run(async () => {
       const page = await this.prepare();
       const type = String(action.type || action.action || '');
+      if (this.config.hostedReadOnly && !['goto','navigate','extract','scroll','wait','back','forward','reload','tab'].includes(type)) {
+        throw new BrowserError('El agente alojado navega y consulta en modo de solo lectura.', 'read_only');
+      }
       if (!type) throw new BrowserError('La acción no indica un tipo.', 'invalid_action');
       const before = { url: page.url(), tabId: this.activeId, tabCount: this.pageIds.size };
       this.lastNewTab = null;
@@ -1292,3 +1356,4 @@ export class BrowserController {
     });
   }
 }
+

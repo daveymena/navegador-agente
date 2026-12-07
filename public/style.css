@@ -1275,3 +1275,42 @@ body.focus-mode .browser-footer { flex: none; }
   .browser-stage { min-height: 280px; max-height: calc(100vh - 300px); }
 }
 
+
+
+/* Controles táctiles y altura real de la ventana, también con teclado abierto. */
+.mobile-chat-shortcut, .mobile-keyboard { display: none; }
+@media (max-width: 900px) {
+  .rail { height: auto; min-height: 54px; padding-inline: 8px; padding-top: max(5px, env(safe-area-inset-top)); }
+  .rail-button, .mobile-chat-shortcut { display: grid; place-items: center; min-width: 44px; min-height: 44px; }
+  .rail-separator { margin-inline: 2px; }
+  .workspace, .chat-panel { min-width: 0; }
+  .chat-panel { scroll-margin-top: 70px; }
+  .browser-stage { min-height: 0; max-height: none; }
+  .browser-stage.manual { touch-action: none; }
+  .browser-stage.manual ~ .mobile-keyboard:not([hidden]) {
+    display: flex; gap: 8px; padding: 8px; background: #1b2432;
+  }
+  .mobile-keyboard input { min-width: 0; flex: 1; padding: 8px; }
+  .mobile-keyboard button { padding-inline: 10px; }
+  .mobile-keyboard input, .mobile-keyboard button, .chat-compose button,
+  .control-button, .demo-chip, .expand-button, .address-bar { min-height: 44px; }
+  .expand-button { min-width: 44px; }
+  .chat-compose textarea, .mobile-keyboard input, .address-bar input,
+  .modal-card input, .modal-card select { font-size: 16px; }
+  .settings-card { max-height: 92dvh; }
+  .chat-bottom { padding-bottom: max(18px, env(safe-area-inset-bottom)); }
+  body.focus-mode .app-shell { height: 100dvh; max-height: 100dvh; min-height: 0; }
+  body.focus-mode .workspace { padding: 6px; }
+  body.focus-mode .browser-card { height: calc(100dvh - 12px); }
+}
+@media (max-width: 540px) {
+  .browser-toolbar .traffic-lights, .browser-toolbar .live-indicator { display: none; }
+  .browser-toolbar { flex-wrap: wrap; }
+  .address-bar { min-width: 0; order: 2; flex-basis: 100%; }
+  .browser-nav button, .tab-new { min-width: 36px; min-height: 40px; }
+  .address-bar button { min-width: 40px; min-height: 40px; }
+  .browser-footer { gap: 8px; }
+  .browser-status { min-width: 0; }
+}
+
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }

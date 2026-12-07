@@ -8,7 +8,9 @@ services:
       PORT: 3000
       CHROME_CHANNEL: chromium
       HEADLESS: 1
+      HOSTED_READ_ONLY: 1
       ALLOW_EXTERNAL_BROWSING: 1
+      ALLOWED_WEB_HOSTS: ${ALLOWED_WEB_HOSTS:?Define ALLOWED_WEB_HOSTS en .env}
       APP_PASSWORD: ${APP_PASSWORD:?Define APP_PASSWORD en .env}
       AGENT_API_TOKEN: ${AGENT_API_TOKEN:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
@@ -20,3 +22,4 @@ services:
 
 volumes:
   navegador_data:
+
