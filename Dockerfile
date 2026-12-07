@@ -6,7 +6,7 @@ COPY package*.json ./
 RUN npm ci --omit=dev \
   && npx playwright install --with-deps chromium
 
-COPY server.mjs config.mjs browser.mjs actions.mjs agent.mjs assistant.mjs llm.mjs planner-lab.mjs memory.mjs providers.mjs skills.mjs ventaspro-bridge.mjs ./
+COPY server.mjs config.mjs browser.mjs actions.mjs agent.mjs assistant.mjs llm.mjs planner-lab.mjs memory.mjs providers.mjs skills.mjs ventaspro-bridge.mjs marketplace-draft.mjs ./
 COPY public ./public
 COPY docs ./docs
 COPY README.md ./

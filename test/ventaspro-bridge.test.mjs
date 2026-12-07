@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHmac, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { test } from 'node:test';
 import { crearVerificadorVentas } from '../ventaspro-bridge.mjs';
 import { startApp } from './helpers.mjs';
@@ -53,6 +53,18 @@ test('el panel recibe sesión privada sin contraseña ni el token de la API', as
     assert.equal((await call('/api/history/clear', { method: 'POST', headers: { cookie } })).status, 403);
     assert.equal((await call('/api/control', { method: 'POST', headers: { cookie }, body: '{"mode":"manual"}' })).status, 200);
     assert.equal((await control(sign('control', { command: { accion: 'ver' } }))).status, 409);
+    const body = JSON.stringify({
+      draft: { title: 'Prueba', description: 'Ejemplo', category: ['Belleza'], condition: 'Nuevo', productId: 3, price: 90000 },
+      images: [{ name: 'foto-1.png', mimeType: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aKw0AAAAASUVORK5CYII=' }]
+    });
+    const upload = (ticket, payload) => call('/api/ventaspro/marketplace-draft', {
+      method: 'POST', headers: { authorization: 'Bearer ' + ticket, 'Content-Type': 'application/json' }, body: payload,
+    });
+    const digest = createHash('sha256').update(body).digest('hex');
+    assert.equal((await upload(sign('session', { digest }), body)).status, 401);
+    assert.equal((await upload(sign('marketplace-draft', { digest }), body.replace('Prueba','Editado'))).status, 400);
+    assert.equal((await upload(sign('marketplace-draft', { digest }), body)).status, 409);
+
   } finally { await app.stop(); }
 });
 
