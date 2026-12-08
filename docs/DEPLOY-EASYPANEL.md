@@ -1,74 +1,54 @@
-# Desplegar Navegador Agente en EasyPanel
+# Desplegar Vitrina Atlas en EasyPanel
 
-La app ya incluye `Dockerfile`, `docker-compose.yml` y healthcheck (`/healthz`). EasyPanel puede construirla
-directamente desde el repositorio de GitHub.
+## Rama y build que debe usar el servicio
 
-## 1. Repositorio
+El repositorio predeterminado es `daveymena/navegador-agente` y la rama de despliegue prevista es `main`. Para desplegar **Vitrina Atlas**, la aplicación EasyPanel debe quedar configurada así:
 
-El proyecto se sube a GitHub como `daveymena/navegador-agente` (rama `main`). En EasyPanel:
+- Fuente: GitHub → `daveymena/navegador-agente` → `main`.
+- Build pack: Dockerfile.
+- Ruta del Dockerfile: `/Dockerfile.atlas` (no `/Dockerfile`, que conserva el servicio anterior del navegador agente).
+- Contexto de build: raíz del repositorio.
+- Puerto interno: `3000`.
+- Health check: `GET /healthz`.
 
-1. **Create Project** → **App**.
-2. Origen: **GitHub**.
-3. Repositorio: `daveymena/navegador-agente`, rama `main`.
-4. Build: **Dockerfile** (ruta `/Dockerfile`).
-5. Puerto interno: `3000`.
+Si EasyPanel escucha `main` y tiene auto-deploy habilitado, los cambios que se integren a `main` dispararán un nuevo build. Este repositorio no puede confirmar desde Git si el auto-deploy de tu instancia está activado ni si el último build terminó bien. Después del despliegue revisa el log de build y verifica `/healthz`.
 
-## 2. Variables de entorno
+> El código heredado del Navegador Agente sigue en el repositorio y conserva su `Dockerfile` propio, incluido Chromium. No cambies el Dockerfile de Atlas por el anterior sin decidirlo: son imágenes/servicios distintos. El puente seguro multi-comercio entre ese navegador y Atlas sigue pendiente; no compartas un perfil único de Chromium entre comercios.
 
-| Variable | Valor | Nota |
-| --- | --- | --- |
-| `HOST` | `0.0.0.0` | Dentro del contenedor. |
-| `PORT` | `3000` | Igual al puerto del servicio. |
-| `APP_PASSWORD` | una contraseña larga | **Obligatoria** fuera de localhost; protege la UI. |
-| `PUBLIC_ACCESS` | `0` / `1` | `1` desactiva el login (público). Solo si asumes el riesgo. |
-| `DATA_DIR` | `/app/data` | Debe ser un volumen persistente. |
-| `CHROME_CHANNEL` | `chromium` | Imagen incluye Chromium de Playwright. |
-| `HEADLESS` | `1` | Contenedor sin pantalla; la UI transmite la pantalla en vivo. |
-| `AUTO_START_BROWSER` | `1` | Abre Chrome al arrancar. |
-| `ALLOW_EXTERNAL_BROWSING` | `1` | Navegación real. |
-| `ALLOW_PRIVATE_NETWORK` | `0` | Bloquea 127.0.0.1/red privada desde el agente en producción. |
-| `LLM_API_KEY` | opcional | Alternativa a pegarla en Ajustes; también se puede guardar desde la UI. |
-| `LLM_BASE_URL` / `LLM_MODEL` | opcional | Preconfigurados para DeepSeek. |
-| `AGENT_API_TOKEN` | opcional | Si no se define se genera y se guarda en el volumen. |
-| `PERSIST_LLM_KEY` | `1` | Guarda la clave de IA en el volumen para no pedirla otra vez. |
-| `MANUAL_WAIT_MS` | `900000` | Tiempo máximo de pausa por control manual. |
-| `TASK_TIMEOUT_MS` | `900000` | Tiempo máximo por tarea. |
+## Variables y servicios
 
-## 3. Volumen persistente
+Configura en EasyPanel, como variables secretas cuando corresponda:
 
-Monta un volumen en `/app/data` (EasyPanel: **Mounts → Volume**, nombre `navegador-data`, destino `/app/data`).
-Ahí viven el perfil de Chrome (cookies/sesiones), la clave de IA persistida, descargas, uploads y el historial.
-**No borres ni compartas ese volumen**: contiene sesiones iniciadas.
+| Variable | Valor / uso |
+| --- | --- |
+| `NODE_ENV` | `production` |
+| `HOST` | `0.0.0.0` |
+| `PORT` | `3000` |
+| `DATABASE_URL` | URL privada de PostgreSQL; no exponer la base a Internet |
+| `DATABASE_SSL` | `1` si el proveedor de PostgreSQL requiere TLS; si no, `0` |
+| `DATA_DIR` | `/app/data`; monta almacenamiento persistente |
+| `WHATSAPP_SESSION_KEY` | Clave de 64 caracteres hexadecimales, generada con `openssl rand -hex 32` |
 
-## 4. Dominio y HTTPS
+Conserva `WHATSAPP_SESSION_KEY` junto con el volumen cifrado de sesiones. Si se pierde, no se podrán descifrar las sesiones Baileys existentes. No copies esa clave en el frontend, Git ni el chat. La pantalla de WhatsApp solo permitirá generar un QR real cuando la clave esté configurada y el servicio pueda conectarse a WhatsApp.
 
-Añade un dominio en EasyPanel y activa **HTTPS** (Let's Encrypt). La app escucha HTTP en `3000` detrás del proxy.
-Las cookies de sesión se marcan `Secure` automáticamente cuando el proxy envía `X-Forwarded-Proto: https`.
+Crea PostgreSQL como servicio privado de EasyPanel y persiste su volumen. Atlas inicializa el esquema de forma idempotente al arrancar. Configura copias de seguridad cifradas y prueba una restauración antes de habilitar comercios reales.
 
-## 5. Primer arranque
+## Despliegue manual con Compose
 
-1. Abre la URL del dominio.
-2. Introduce `APP_PASSWORD`.
-3. Chrome se abre automáticamente en la página de inicio y la pantalla en vivo se transmite por SSE.
-4. **Ajustes → Clave API** (o `LLM_API_KEY`): pega la clave, pulsa **Guardar y probar conexión**. Queda persistida en
-   el volumen.
-5. Prueba **Probar formulario demo** antes de usar tareas reales.
+En un servidor con Docker Compose disponible:
 
-## 6. Recursos y límites
+```bash
+cp .env.example .env
+# Completa POSTGRES_PASSWORD y WHATSAPP_SESSION_KEY en .env, fuera de Git.
+docker compose up --build -d
+```
 
-- Un contenedor = una sesión de Chrome y una cola de tareas (una tarea activa). Para más concurrencia, despliega
-  varias instancias con volúmenes separados y un balanceador.
-- Asigna **al menos 1 GB de RAM** (recomendado 2 GB) y 1 vCPU; Chrome + Playwright consumen memoria.
-- Healthcheck: `GET /healthz`.
-- Si el contenedor se reinicia, `RUNNING` pasa a `interrupted`; las tareas no se reanudan solas.
-- CAPTCHA/2FA se resuelven desde la UI con **Tomar control** (la pantalla en vivo funciona a través del proxy).
-- No expongas el panel sin `APP_PASSWORD`; EasyPanel ya queda detrás de HTTPS.
+Compose construye Atlas usando `Dockerfile.atlas`, levanta PostgreSQL y el worker. El API y la web quedan disponibles detrás del dominio HTTPS configurado en EasyPanel o el proxy del servidor. No publiques el puerto de PostgreSQL.
 
-## 7. Verificación rápida
+## Comprobación posterior al deploy
 
 ```bash
 curl -fsS https://TU-DOMINIO/healthz
 ```
 
-Debe responder `{"ok":true,"version":"1.0.0"}`. El token de `/api/v1` se muestra en Ajustes y en el log del
-contenedor; también queda en `/app/data/api-token.txt`.
+Debe responder JSON con `ok: true` y el estado del almacén. Después registra un comercio de prueba, inicia sesión, comprueba el catálogo aislado y revisa los estados de integraciones antes de conectar cuentas reales. No publiques en Meta/Marketplace ni actives gasto, cobros o despachos durante esa verificación.

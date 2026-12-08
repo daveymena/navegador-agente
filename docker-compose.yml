@@ -1,22 +1,55 @@
 services:
-  navegador-agente:
-    build: .
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: atlas
+      POSTGRES_USER: atlas
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Define POSTGRES_PASSWORD en .env}
+    volumes:
+      - atlas_postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U atlas -d atlas"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  vitrina-atlas:
+    build:
+      context: .
+      dockerfile: Dockerfile.atlas
     ports:
-      - "3000:3000"
+      - "${PORT:-3000}:3000"
     environment:
       HOST: 0.0.0.0
       PORT: 3000
-      CHROME_CHANNEL: chromium
-      HEADLESS: 1
-      ALLOW_EXTERNAL_BROWSING: 1
-      APP_PASSWORD: ${APP_PASSWORD:?Define APP_PASSWORD en .env}
-      AGENT_API_TOKEN: ${AGENT_API_TOKEN:-}
-      LLM_API_KEY: ${LLM_API_KEY:-}
-      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.deepseek.com}
-      LLM_MODEL: ${LLM_MODEL:-deepseek-chat}
+      NODE_ENV: production
+      DATABASE_URL: postgres://atlas:${POSTGRES_PASSWORD}@postgres:5432/atlas
+      DATABASE_SSL: "0"
+      DATA_DIR: /app/data
+      WHATSAPP_SESSION_KEY: ${WHATSAPP_SESSION_KEY:-}
     volumes:
-      - navegador_data:/app/data
+      - atlas_data:/app/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  atlas-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.atlas
+    command: ["node", "dist/atlas-worker.js"]
+    environment:
+      DATABASE_URL: postgres://atlas:${POSTGRES_PASSWORD}@postgres:5432/atlas
+      DATABASE_SSL: "0"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      vitrina-atlas:
+        condition: service_started
     restart: unless-stopped
 
 volumes:
-  navegador_data:
+  atlas_postgres:
+  atlas_data:

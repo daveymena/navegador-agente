@@ -1281,3 +1281,78 @@ html[data-ventaspro-monitor] :is(.chat-panel, .mobile-dock, #settings-button, #r
 html[data-ventaspro-monitor] .app-shell { grid-template-columns: minmax(0, 1fr); }
 html[data-ventaspro-monitor] .rail { display: none !important; }
 html[data-ventaspro-monitor] .workspace { display: block !important; }
+
+/* Móvil: navegador compacto arriba y chat de altura fija abajo; solo el historial se desplaza. */
+@media (max-width: 760px) {
+  html, body { width: 100%; height: 100%; min-height: 0; overflow: hidden; }
+  .app-shell {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 46px minmax(0, 1.08fr) minmax(220px, .92fr);
+    width: 100%; height: 100dvh; min-height: 0; max-height: 100dvh; overflow: hidden;
+  }
+  .rail { position: relative; top: auto; height: 46px; min-height: 46px; padding: 5px 10px; }
+  .workspace { display: flex; flex-direction: column; min-height: 0; overflow: hidden; padding: 6px 10px 8px; }
+  .workspace-header { flex: none; align-items: center; flex-direction: row; gap: 8px; margin: 0 0 6px; }
+  .workspace-title .eyebrow, .workspace-title p { display: none; }
+  .workspace h1 { font-size: 16px; line-height: 1.1; margin: 0; }
+  .header-actions { flex: none; align-items: center; gap: 5px; margin: 0 0 0 auto; }
+  .header-actions .real-badge, .header-actions .version-pill, .header-actions #settings-button { display: none; }
+  .connection-pill, .mode-pill { padding: 5px 7px; font-size: 8px; }
+  .browser-card { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden; }
+  .browser-toolbar { flex: none; gap: 5px; padding: 6px 7px; }
+  .browser-nav { flex: none; gap: 1px; }
+  .browser-nav button { width: 19px; height: 24px; }
+  .address-bar { flex: 1; min-width: 40px; }
+  .address-enter { display: none; }
+  .tab-strip { flex: none; min-height: 29px; }
+  .browser-stage { flex: 1; width: 100%; min-height: 0; max-height: none; aspect-ratio: auto; }
+  .browser-footer { flex: none; min-height: 43px; padding: 6px 8px; }
+  .browser-status { min-width: 0; }
+  .browser-status strong { font-size: 9px; }
+  .browser-status small { max-width: 36vw; font-size: 8px; }
+  .control-button { padding: 7px 8px; font-size: 9px; }
+  .below-browser { display: none; }
+  .chat-panel { min-height: 0; height: auto; max-height: none; overflow: hidden; border-top: 1px solid #2b3749; }
+  .chat-header { flex: none; min-height: 43px; padding: 6px 11px; }
+  .chat-heading h2 { font-size: 12px; }
+  .chat-heading p { font-size: 8px; margin-top: 2px; }
+  .agent-logo { width: 27px; height: 27px; }
+  .team-strip { display: none; }
+  .chat-messages { flex: 1; min-height: 0; max-height: none; padding: 8px 11px; overscroll-behavior: contain; }
+  .welcome-card { padding: 11px; margin-bottom: 8px; }
+  .welcome-card h3 { font-size: 12px; margin: 7px 0 4px; }
+  .welcome-card p, .welcome-example { font-size: 9px; margin-top: 5px; }
+  .message { margin: 8px 0; gap: 6px; }
+  .message-content { max-width: 92%; }
+  .message-bubble { padding: 8px 9px; font-size: 10px; }
+  .chat-bottom { flex: none; padding: 7px 10px max(8px, env(safe-area-inset-bottom)); }
+  .test-buttons, .privacy-note { display: none; }
+  .typing-indicator { margin-bottom: 5px; font-size: 9px; }
+  .chat-hint { padding: 6px 8px; margin-bottom: 6px; font-size: 9px; }
+  .chat-compose { padding: 7px 8px; border-radius: 10px; }
+  .chat-compose textarea { min-height: 38px; max-height: 68px; font-size: 11px; }
+  .compose-footer span { font-size: 8px; }
+  .compose-footer button { width: 27px; height: 27px; }
+}
+@media (max-width: 390px) {
+  .app-shell { grid-template-rows: 42px minmax(0, 1.04fr) minmax(215px, .96fr); }
+  .rail { height: 42px; min-height: 42px; padding: 4px 8px; }
+  .workspace { padding-inline: 7px; }
+  .browser-toolbar { gap: 3px; padding: 5px; }
+  .browser-nav button { width: 17px; font-size: 13px; }
+  .expand-button { width: 22px; }
+  .browser-footer { padding-inline: 6px; }
+  .browser-status small { max-width: 31vw; }
+  .control-button { padding: 6px; }
+  .connection-pill, .mode-pill { padding: 4px 5px; font-size: 7px; }
+}
+@media (max-height: 560px) and (max-width: 760px) {
+  .app-shell { grid-template-rows: 38px minmax(140px, .85fr) minmax(170px, 1.15fr); }
+  .rail { height: 38px; min-height: 38px; }
+  .workspace-header { margin-bottom: 3px; }
+  .browser-toolbar { padding-block: 3px; }
+  .tab-strip { min-height: 24px; }
+  .browser-footer { min-height: 36px; }
+  .chat-header { min-height: 36px; }
+}

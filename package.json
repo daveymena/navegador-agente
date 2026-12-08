@@ -1,20 +1,50 @@
 {
-  "name": "navegador-agente",
+  "name": "vitrina-atlas",
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Agente de navegación web real con Chrome/Playwright, IA multi-paso y API REST de control total.",
+  "description": "Vitrina Atlas: operación de ventas independiente para dropshipping en Colombia.",
   "scripts": {
-    "start": "node server.mjs",
-    "dev": "node --watch server.mjs",
-    "test": "node --test --test-concurrency=2",
+    "start": "node dist/atlas-server.js",
+    "dev": "concurrently -k -n API,WEB \"tsx watch src/atlas-server.ts\" \"vite --host 0.0.0.0 --port 5173\"",
+    "test": "node --import tsx --test test/atlas-api.test.mjs test/whatsapp-auth.test.mjs test/sales-agent.test.mjs",
     "doctor": "node scripts/doctor.mjs",
-    "setup": "node scripts/doctor.mjs --install"
+    "setup": "node scripts/doctor.mjs --install",
+    "worker": "node dist/atlas-worker.js",
+    "dev:worker": "tsx watch src/atlas-worker.ts",
+    "build": "npm run check:web && vite build && tsc -p tsconfig.json",
+    "start:browser-agent": "node server.mjs",
+    "dev:browser-agent": "node --watch server.mjs",
+    "test:browser-agent": "node --test --test-concurrency=2",
+    "dev:api": "tsx watch src/atlas-server.ts",
+    "dev:web": "vite --host 0.0.0.0 --port 5173",
+    "check:web": "tsc -p tsconfig.frontend.json --noEmit"
   },
   "dependencies": {
-    "playwright": "^1.65.2"
+    "@whiskeysockets/baileys": "^7.1.1",
+    "dotenv": "^18.0.10",
+    "lucide-react": "^1.89.0",
+    "pg": "^8.23.1",
+    "pino": "^10.4.0",
+    "playwright": "^1.65.2",
+    "qrcode": "^1.5.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.18.7"
   },
   "engines": {
     "node": ">=22"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/pg": "^8.23.1",
+    "@types/qrcode": "^1.5.6",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "concurrently": "^10.1.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2"
   }
 }
