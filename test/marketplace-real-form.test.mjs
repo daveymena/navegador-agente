@@ -80,10 +80,11 @@ test('si hay varios campos de archivo, usa el botón «Añadir fotos» y comprue
   try {
     const page = await (await browser.newContext()).newPage();
     page.setDefaultTimeout(4000);
-    await page.setContent(html.replace('<div id=cnt>', '<input type=file id=otro style="display:none"><div id=cnt>'));
+    await page.setContent(html.replace(' multiple style="display:none"',' multiple').replace('<div id=cnt>', '<input type=file id=otro><div id=cnt>'));
     const r = await prepareMarketplaceDraft(page, draft, photos, { accepts: u => u === 'about:blank' });
     assert.equal(r.ready, true, JSON.stringify(r));
     assert.equal(await page.locator('#cnt').textContent(), 'Se han adjuntado 4 fotos');
+    assert.equal(await page.locator('#otro').evaluate(el => el.files.length), 0);
     assert.deepEqual(await page.evaluate(() => ({ sig: window.sig, borr: window.borr })), { sig: 0, borr: 0 });
   } finally { await browser.close(); }
 });
