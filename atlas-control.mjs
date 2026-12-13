@@ -13,6 +13,17 @@ const esFormularioMarketplace = url => /^https:\/\/(?:www\.|m\.)?facebook\.com\/
   // Solo pruebas locales: el formulario simulado también cuenta como formulario de Marketplace.
   || (process.env.NODE_ENV !== 'production' && !!process.env.VENTASPRO_MARKETPLACE_TEST_URL && String(url || '').startsWith(process.env.VENTASPRO_MARKETPLACE_TEST_URL.split('?')[0]));
 
+// Pantallas de acceso: Atlas no pulsa Entrar / Siguiente (eso enviaría el login). El dueño lo hace en el monitor.
+const PATRON_ENTRAR = /\b(log ?in|sign ?in|iniciar sesi[oó]n|entrar|siguiente|next|continuar|continue)\b/i;
+function esPaginaDeAcceso(url) {
+  const s = String(url || '');
+  if (/^https:\/\/(?:www\.|m\.)?facebook\.com\/login(?:[/?#]|$)/i.test(s)) return true;
+  if (/^https:\/\/(?:www\.)?instagram\.com\/accounts\/login(?:[/?#]|$)/i.test(s)) return true;
+  if (/^https:\/\/(?:www\.)?tiktok\.com\/login(?:[/?#]|$)/i.test(s)) return true;
+  const prueba = process.env.NODE_ENV !== 'production' ? String(process.env.VENTASPRO_SOCIAL_TEST_URL || '').replace(/\/$/, '') : '';
+  return !!prueba && s.startsWith(prueba) && /\/login\/(?:facebook|instagram|tiktok|telegram)(?:[/?#]|$)/.test(s);
+}
+
 export const PATRON_BUSQUEDA = /\b(buscar|busca|search|filtrar|filter)\b/i;
 
 function textoDelObjetivo(action, observation) {
@@ -32,6 +43,7 @@ export function motivoDeRiesgo(action, observation) {
   const objetivo = textoDelObjetivo(action, observation);
   if (['click', 'dblclick'].includes(tipo) && PATRON_RIESGO.test(objetivo)) return 'clic en «' + objetivo.slice(0, 80) + '»';
   if (['click', 'dblclick'].includes(tipo) && esFormularioMarketplace(observation?.url) && PATRON_FINAL_MARKETPLACE.test(objetivo)) return 'clic final de Marketplace «' + objetivo.slice(0, 80) + '»';
+  if (['click', 'dblclick'].includes(tipo) && esPaginaDeAcceso(observation?.url) && PATRON_ENTRAR.test(objetivo)) return 'inicio de sesión «' + objetivo.slice(0, 80) + '»';
   if (tipo === 'press' && /^(enter|numpadenter)$/i.test(String(action.key || '')) && !PATRON_BUSQUEDA.test(objetivo)) return 'Enter puede enviar o publicar';
   if (['fill', 'type'].includes(tipo) && action.submit && !PATRON_BUSQUEDA.test(objetivo)) return 'enviar el formulario';
   if (tipo === 'select' && PATRON_RIESGO.test(String(action.label || action.value || ''))) return 'opción «' + String(action.label || action.value).slice(0, 60) + '»';

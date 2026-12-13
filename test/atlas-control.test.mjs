@@ -46,6 +46,18 @@ test('el control de Atlas exige firma del negocio y confirmación para clics fin
   } finally { await app.stop(); }
 });
 
+test('los botones finales de redes exigen confirmación; Siguiente solo la exige en Marketplace o en el login', async () => {
+  const { motivoDeRiesgo } = await import('../atlas-control.mjs');
+  for (const [texto, url] of [['Compartir', 'https://www.instagram.com/'], ['Share', 'https://www.instagram.com/'], ['Post', 'https://www.tiktok.com/tiktokstudio/upload'], ['Publicar', 'https://www.tiktok.com/tiktokstudio/upload'], ['Enviar', 'https://web.telegram.org/a/'], ['Send', 'https://web.telegram.org/k/']]) {
+    assert.match(motivoDeRiesgo({ type: 'click', text: texto }, { url }), new RegExp(texto, 'i'));
+  }
+  assert.equal(motivoDeRiesgo({ type: 'click', text: 'Siguiente' }, { url: 'https://www.instagram.com/' }), null);
+  assert.match(motivoDeRiesgo({ type: 'click', text: 'Entrar' }, { url: 'https://www.instagram.com/accounts/login/' }), /sesión/);
+  assert.match(motivoDeRiesgo({ type: 'click', text: 'Log in' }, { url: 'https://www.tiktok.com/login' }), /sesión/);
+  assert.equal(motivoDeRiesgo({ type: 'click', text: 'Entrar' }, { url: 'https://www.instagram.com/' }), null);
+  assert.match(motivoDeRiesgo({ type: 'press', key: 'Enter' }, { url: 'https://web.telegram.org/a/' }), /Enter/);
+});
+
 test('en el formulario de Marketplace, Siguiente/Guardar borrador exigen confirmación; fuera de él, Siguiente no', async () => {
   const { motivoDeRiesgo } = await import('../atlas-control.mjs');
   const mp = { url: 'https://www.facebook.com/marketplace/create/item', elements: [] };
