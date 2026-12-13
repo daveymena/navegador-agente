@@ -10,6 +10,7 @@ const sign = (scope, extras = {}) => {
   const body = Buffer.from(JSON.stringify({ aud: 'navegador-ventaspro', scope, sub: 1, exp: Date.now() + 25_000, nonce: randomBytes(16).toString('hex'), ...extras })).toString('base64url');
   return body + '.' + createHmac('sha256', Buffer.from(secret, 'hex')).update(body).digest('hex');
 };
+const testThumb = n => 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><text x="10" y="30">${n}</text></svg>`);
 const form = '<!doctype html><meta charset=utf-8><title>Crear publicación</title><body><div id=cnt>Fotos · 0/10 Puedes añadir un máximo de 10 fotos</div><div id=s1>' +
   '<button type=button id=addp onclick="document.getElementById(\'f\').click()">Añadir fotos o arrastrar y soltar</button><input id=f type=file multiple style="display:none">' +
   '<label>Ubicación<input id=ciudad value="Cali"></label><div role=listbox id=cityOptions></div>' +
@@ -18,8 +19,9 @@ const form = '<!doctype html><meta charset=utf-8><title>Crear publicación</titl
   '<label>Estado<select><option>Selecciona el estado</option><option>Nuevo</option></select></label>' +
   '<label>Descripción<textarea id=d></textarea></label>' +
   '<button type=button id=sig style="position:fixed;left:100px;top:100px;width:120px;height:40px" onclick="document.title=\'SIG\';document.getElementById(\'s1\').hidden=true;document.getElementById(\'s2\').hidden=false">Siguiente</button></div>' +
-  '<div id=s2 hidden><button type=button onclick="setTimeout(()=>{history.pushState({},\'\',\'/marketplace/item/777\');document.body.innerHTML=\'<h1>Peluche endpoint</h1><p>Tu anuncio se publicó.</p>\'},300)">Publicar</button></div><h2>Vista previa</h2><p id=ciudadPreview>Publicado hace unos segundos en Cali</p>' +
-  '<script>document.getElementById("f").addEventListener("change",e=>{document.getElementById("cnt").textContent="Fotos · "+e.target.files.length+"/10 Puedes añadir un máximo de 10 fotos"})<\/script>';
+  '<div id=s2 hidden><button type=button style="position:fixed;left:100px;top:100px;width:120px;height:40px" onclick="document.title=\'Crear publicación\';document.getElementById(\'s2\').hidden=true;document.getElementById(\'s1\').hidden=false">Atrás</button><button type=button onclick="setTimeout(()=>{history.pushState({},\'\',\'/marketplace/item/777\');document.body.innerHTML=\'<h1>Peluche endpoint</h1><p>Tu anuncio se publicó.</p>\'},300)">Publicar</button></div><h2>Vista previa</h2><p id=ciudadPreview>Publicado hace unos segundos en Cali</p>' +
+  '<div id=gallery></div>' +
+  '<script>const thumbs=' + JSON.stringify([1, 2].map(testThumb)) + ';document.getElementById("f").addEventListener("change",e=>{document.getElementById("cnt").textContent="Fotos · "+e.target.files.length+"/10 Puedes añadir un máximo de 10 fotos";for(const file of thumbs){const image=new Image(64,64);image.src=file;document.getElementById("gallery").append(image);}})<\/script>';
 
 test('endpoint de publicación: firma obligatoria, control manual del dueño, bloqueo a Atlas y un solo intento por aprobación', async () => {
   const mock = http.createServer((req, res) => { res.setHeader('content-type', 'text/html; charset=utf-8'); res.end(form); });
@@ -41,12 +43,20 @@ test('endpoint de publicación: firma obligatoria, control manual del dueño, bl
     assert.equal(sinFicha.ok, false);
 
     // Ficha preparada por el endpoint de borrador (abre el formulario simulado, llena, sube fotos).
-    const body = { draft: { productId: 429, title: 'Peluche endpoint', price: 89000, category: ['Juguetes y juegos'], condition: 'Nuevo', description: 'Ficha ficticia.' },
+    const body = { draft: { productId: 429, title: 'Peluche endpoint', price: 89000, category: ['Juguetes y juegos'], condition: 'Nuevo', description: 'Ficha ficticia.', photosSource: '3'.repeat(64) },
       images: [1, 2].map(n => ({ name: 'foto-' + n + '.jpg', mimeType: 'image/jpeg', data: jpg })) };
     const digest = createHash('sha256').update(JSON.stringify(body)).digest('hex');
     const prep = await fetch(app.baseUrl + '/api/ventaspro/marketplace-draft', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + sign('marketplace-draft', { digest }) }, body: JSON.stringify(body) });
     const prepared = await prep.json();
     assert.equal(prepared.result.ready, true, JSON.stringify(prepared));
+
+    const state = (command, sub = 1) => post('/api/ventaspro/marketplace-draft-state', { ticket: sign('marketplace-draft-state', { command, sub }) });
+    const toInspect = { draft: body.draft, files: body.images.length };
+    assert.equal((await state(toInspect, 2)).status, 401);
+    const actual = await (await state(toInspect)).json();
+    assert.equal(actual.result.state, 'ready', JSON.stringify(actual));
+    assert.equal((await (await state({...toInspect, draft: {...body.draft, title: 'Otra ficha'}})).json()).result.state, 'blocked');
+    assert.equal((await (await publish({...cmd,city:undefined})).json()).result.step, 'ubicacion');
 
     // Atlas NO puede pulsar Siguiente por el control genérico.
     const bloqueado = await control({ accion: 'click', texto: 'Siguiente' });
@@ -61,9 +71,12 @@ test('endpoint de publicación: firma obligatoria, control manual del dueño, bl
     const humano = await panel({ accion: 'entrada', tipo: 'click', x: 160 * 1366 / 1280, y: 120 * 900 / 800 });
     assert.equal(humano.status, 200);
     assert.equal((await (await panel({ accion: 'estado' })).json()).titulo, 'SIG');
+    // El dueño regresa a la ficha para que Atlas compruebe la ciudad en el campo visible.
+    assert.equal((await panel({ accion: 'entrada', tipo: 'click', x: 160 * 1366 / 1280, y: 120 * 900 / 800 })).status, 200);
+    assert.equal((await (await panel({ accion: 'estado' })).json()).titulo, 'Crear publicación');
     assert.equal((await panel({ accion: 'modo', modo: 'atlas' })).status, 200);
 
-    // Con la aprobación firmada, publica (el formulario ya está en el paso 2 por el clic del dueño) y detecta la confirmación.
+    // Con la aprobación firmada y la ubicación verificada, publica y comprueba el resultado.
     const ok = await (await publish(cmd)).json();
     assert.equal(ok.ok, true, JSON.stringify(ok));
     assert.equal(ok.result.estado, 'publicada');
