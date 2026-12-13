@@ -58,7 +58,8 @@ test('config: loadConfig devuelve la forma anidada con defaults del contrato', (
     captureIntervalMs: 40,
     captureQuality: 50,
     maxElements: 150,
-    maxText: 8000
+    maxText: 8000,
+    browserJobMs: 180000
   });
   assert.equal(config.demo.url, 'http://127.0.0.1:3000/demo');
   assert.ok(path.isAbsolute(config.dataDir));
