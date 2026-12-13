@@ -7,6 +7,7 @@ import { prepareMarketplaceDraft, publishMarketplaceDraft } from '../marketplace
 // Facebook simulado: paso 1 (ficha + Siguiente) -> paso 2 (Publicar) -> éxito / error / sin respuesta.
 const page1 = mode => '<!doctype html><meta charset=utf-8><title>Crear publicación</title><body>' +
   '<div id=s1><button type=button id=addp onclick="document.getElementById(\'f\').click()">Añadir fotos o arrastrar y soltar</button><input id=f type=file multiple style="display:none"><div id=cnt>Se han adjuntado 0 fotos</div>' +
+  '<label>Ubicación<input id=ciudad value="Cali"></label><div role=listbox id=cityOptions></div>' +
   '<label>Título<input id=t></label><label>Precio<input id=p></label>' +
   '<label>Categoría<select><option>Selecciona la categoría</option><option>Juguetes y juegos</option></select></label>' +
   '<label>Estado<select><option>Selecciona el estado</option><option>Nuevo</option></select></label>' +
@@ -14,7 +15,7 @@ const page1 = mode => '<!doctype html><meta charset=utf-8><title>Crear publicaci
   '<div role=switch aria-checked=false>Publicar como artículo único</div>' +
   '<button type=button id=sig onclick="window.sigClicks++;document.getElementById(\'s1\').hidden=true;document.getElementById(\'s2\').hidden=false">Siguiente</button></div>' +
   '<div id=s2 hidden><label>Título<input id=t2 value=x></label><p>Opciones de entrega</p>' +
-  '<button type=button id=pub onclick="window.pubClicks++;publicar()">Publicar</button></div><div id=res></div>' +
+  '<button type=button id=pub onclick="window.pubClicks++;publicar()">Publicar</button></div><h2>Vista previa</h2><p id=ciudadPreview>Publicado hace unos segundos en Cali</p><div id=res></div>' +
   '<script>window.sigClicks=0;window.pubClicks=0;document.getElementById("f").addEventListener("change",e=>{document.getElementById("cnt").textContent="Se han adjuntado "+e.target.files.length+" fotos"});' +
   'function publicar(){const mode=' + JSON.stringify(mode) + ';setTimeout(()=>{' +
   ' if(mode==="ok"){history.pushState({},"","/marketplace/item/123456");document.body.innerHTML="<h1>Peluche de prueba</h1><p>Tu anuncio se publicó en Marketplace.</p>";}' +
@@ -42,7 +43,7 @@ async function setup(mode) {
   assert.equal(prep.ready, true, JSON.stringify(prep));
   return { server, browser, page, accepts, close: async () => { await browser.close(); server.close(); } };
 }
-const exp = (extra = {}) => ({ productId: 429, title: draft.title, price: draft.price, aprobacion: 'turno-abc123', ...extra });
+const exp = (extra = {}) => ({ productId: 429, title: draft.title, price: draft.price, city: 'Cali', aprobacion: 'turno-abc123', ...extra });
 const clicks = page => page.evaluate(() => ({ sig: window.sigClicks, pub: window.pubClicks })).catch(() => null);
 const skip = !process.env.PLAYWRIGHT_EXECUTABLE_PATH;
 
@@ -153,5 +154,50 @@ test('una revisión ligada a la ficha tiene prioridad sobre un mensaje provision
     assert.equal(r.step, 'en_revision');
     assert.equal(r.url, '');
     assert.deepEqual(await clicks(t.page), { sig: 1, pub: 1 });
+  } finally { await t.close(); }
+});
+
+test('Marketplace: no avanza si falta ciudad o si el texto no prueba una selección', { skip }, async () => {
+  const t = await setup('ok');
+  try {
+    assert.equal((await publishMarketplaceDraft(t.page, exp({ city: undefined }), { accepts: t.accepts, ledger: memLedger() })).step, 'ubicacion');
+    await t.page.locator('#ciudadPreview').evaluate(el => { el.textContent = 'Publicado hace unos segundos en Mexicali'; });
+    const r = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, ledger: memLedger(), waitMs: 500 });
+    assert.equal(r.step, 'ubicacion');
+    assert.deepEqual(await clicks(t.page), { sig: 0, pub: 0 });
+  } finally { await t.close(); }
+});
+
+test('Marketplace: selecciona la coincidencia exacta ofrecida y la verifica en el paso final', { skip }, async () => {
+  const t = await setup('ok');
+  try {
+    await t.page.evaluate(() => {
+      const location = document.querySelector('#ciudad'), options = document.querySelector('#cityOptions');
+      const preview = document.querySelector('#ciudadPreview');
+      location.value = 'Stellenbosch';
+      preview.textContent = 'Publicado hace unos segundos en Stellenbosch';
+      location.addEventListener('input', () => { options.innerHTML = '<div role=option>Mexicali</div><div role=option>Cali<br>Ciudad</div>'; });
+      options.addEventListener('click', e => {
+        if (e.target.innerText.split('\n')[0] !== 'Cali') return;
+        preview.textContent = 'Publicado hace unos segundos en Cali';
+        options.innerHTML = '';
+      });
+    });
+    const r = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, ledger: memLedger(), waitMs: 4500 });
+    assert.equal(r.estado, 'publicada', JSON.stringify(r));
+  } finally { await t.close(); }
+});
+
+test('Marketplace: no publica si Siguiente cambia la ciudad confirmada', { skip }, async () => {
+  const t = await setup('ok');
+  try {
+    await t.page.evaluate(() => {
+      document.querySelector('#sig').addEventListener('click', () => {
+        document.querySelector('#ciudadPreview').textContent = 'Publicado hace unos segundos en Bogotá';
+      });
+    });
+    const r = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, ledger: memLedger(), waitMs: 500 });
+    assert.equal(r.step, 'ubicacion');
+    assert.deepEqual(await clicks(t.page), { sig: 1, pub: 0 });
   } finally { await t.close(); }
 });
