@@ -153,7 +153,8 @@ async function uploadViaChooser(page, files, saved, routeStillValid, catInfo) {
   let n = -1;
   for (let i = 0; i < 20 && n !== files.length; i++) { n = await countOk(); if (n !== files.length) await new Promise(r => setTimeout(r, 500)); }
   if (n !== files.length) return fail('No pude comprobar que se adjuntaran las ' + files.length + ' fotos (Facebook muestra ' + (n < 0 ? 'ningún contador' : n) + '). No repetí la subida.');
-  return { ready: true, published: false, step: 'revision', files: files.length, url: page.url(), ...(catInfo.chosen ? { categoria: catInfo.chosen } : {}), ...(catInfo.fuzzy ? { categoriaAjustada: catInfo.fuzzy } : {}) };
+  saved.ready = true;
+    return { ready: true, published: false, step: 'revision', files: files.length, url: page.url(), ...(catInfo.chosen ? { categoria: catInfo.chosen } : {}), ...(catInfo.fuzzy ? { categoriaAjustada: catInfo.fuzzy } : {}) };
 }
 
 // Prepara solo un formulario abierto. No existe una operación de envío en este controlador.
@@ -171,7 +172,7 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
   if (!firstTitle || !routeStillValid()) return failure('titulo', 'No encontré un único campo de título.');
   if (!saved && normalize(await valueOf(firstTitle))) return failure('formulario', 'La ficha ya tiene datos y no está vinculada a este pedido.');
   if (!saved) {
-    saved = { identity, photoAttempt: false };
+    saved = { identity, photoAttempt: false, productId: draft.productId, title: draft.title, price: draft.price, ready: false };
     memory.set(page, saved);
   }
   let step = 'titulo';
@@ -222,6 +223,7 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
       if (!await verifyWait(reported, matches)) return failure(step, 'No se pudo comprobar el archivo seleccionado. No repetí la subida.');
     }
     if (!routeStillValid()) return failure(step, 'La página cambió o se pausó el control.');
+    saved.ready = true;
     return { ready: true, published: false, step: 'revision', files: files.length, url: page.url(), ...(catInfo.chosen ? { categoria: catInfo.chosen } : {}), ...(catInfo.fuzzy ? { categoriaAjustada: catInfo.fuzzy } : {}) };
   } catch {
     return failure(step, 'El formulario cambió o venció la espera. No se hizo ningún envío.');
@@ -255,6 +257,97 @@ export async function openMarketplaceForm(page, { target = MARKETPLACE, accepts 
     await new Promise(r => setTimeout(r, 400));
   }
   return { ok: false, ...failure('formulario', 'El formulario de Marketplace no terminó de cargar. No se escribió nada.') };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Publicación real. Solo se llama desde el endpoint firmado por VentasPro (aprobación de un plan
+// concreto con el botón Confirmar). Una aprobación = un intento: se anota en un registro ANTES de pulsar
+// Publicar y, si ya hay una anotación, nunca se vuelve a pulsar (se informa lo que pasó la primera vez).
+// ---------------------------------------------------------------------------------------------
+const PUBLISH_OK = /(tu (anuncio|publicaci[oó]n|art[ií]culo) (se )?(ha )?(public[oó]|est[aá] publicad[oa]|ya est[aá] (activ[oa]|publicad[oa]))|se ha publicado|your listing (is|was) (published|live)|listing is live|listing was published|publicaci[oó]n (publicada|creada))/i;
+const PUBLISH_PENDING = /(en revisi[oó]n|pendiente de revisi[oó]n|revisaremos|se est[aá] publicando|est[aá] siendo revisad|pending review|being reviewed|under review|we.re reviewing|is being published)/i;
+const PUBLISH_ERROR = /(no se pudo publicar|no pudimos publicar|algo sali[oó] mal|ha ocurrido un error|se produjo un error|error al publicar|couldn.t (publish|post)|something went wrong|could not (publish|post)|no cumple|infring|violates|no puedes publicar|no se puede publicar)/i;
+const ITEM_URL = /^\/marketplace\/(item\/\d+|you\/selling|selling|profile|you\/listings)(?:[/?]|$)/i;
+
+async function bodyText(page) { return await page.locator('body').innerText().catch(() => ''); }
+async function actionButton(page, name) {
+  const loc = page.getByRole('button', { name }).filter({ visible: true });
+  await loc.first().waitFor({ timeout: 1500 }).catch(() => {});
+  const n = await loc.count();
+  if (n !== 1) return { count: n, enabled: false, loc: null };
+  const enabled = await loc.first().isEnabled().catch(() => false) && await loc.first().getAttribute('aria-disabled') !== 'true';
+  return { count: 1, enabled, loc: loc.first() };
+}
+async function buttonNames(page) {
+  return (await page.getByRole('button').filter({ visible: true }).evaluateAll(els => els.map(e => (e.innerText || e.getAttribute('aria-label') || '').trim().split('\n')[0]).filter(Boolean)).catch(() => [])).slice(0, 25);
+}
+
+export async function publishMarketplaceDraft(page, expected, { accepts = isMarketplaceForm, alive = () => true, ledger, now = () => new Date().toISOString(), waitMs = 25_000 } = {}) {
+  const base = { ready: false, published: false };
+  const out = (step, reason, extra = {}) => ({ ...base, step, reason, ...extra });
+  if (!ledger || !expected || !Number.isSafeInteger(expected.productId) || !expected.aprobacion || !/^[\w.:-]{6,120}$/.test(String(expected.aprobacion))) {
+    return out('aprobacion', 'Falta la aprobación de este anuncio. No pulsé nada.');
+  }
+  const key = expected.aprobacion + ':' + expected.productId;
+  const previo = ledger.get(key);
+  if (previo) {
+    return { ...base, ready: false, step: 'ya_intentado', repetido: true, published: previo.estado === 'publicada' || previo.estado === 'en_revision',
+      estado: previo.estado, url: previo.url, evidencia: previo.evidencia,
+      reason: 'Esta aprobación ya se usó (' + previo.estado + '). No volví a pulsar Publicar.' };
+  }
+  const saved = memory.get(page);
+  if (!saved?.ready || saved.productId !== expected.productId || saved.title !== expected.title || saved.price !== expected.price) {
+    return out('ficha', 'La ficha preparada en esta pestaña no coincide con la aprobada (o no está lista). No pulsé nada.');
+  }
+  if (!accepts(page.url()) || !alive()) return out('formulario', 'La página cambió o se pausó el control. No pulsé nada.');
+  // Si el campo de título es visible debe seguir siendo el aprobado (en un paso posterior ya no se muestra).
+  const titleNow = await textField(page, L.title);
+  if (titleNow && await valueOf(titleNow) !== expected.title) return out('ficha', 'El título del formulario ya no es el aprobado. No pulsé nada.');
+
+  let clickedPublish = false;
+  let after = '';
+  let baseline = '';
+  for (let paso = 0; paso < 4 && !clickedPublish; paso++) {
+    if (!alive()) return out('siguiente', 'Se pausó el control antes de publicar. No pulsé Publicar.');
+    const pub = await actionButton(page, /^(publicar|publish)$/i);
+    if (pub.count === 1) {
+      if (!pub.enabled) return out('publicar', 'El botón Publicar está deshabilitado: Facebook pide completar algo. No lo pulsé.', { botones: await buttonNames(page) });
+      // Anotar ANTES de pulsar: si algo falla después, jamás se repite.
+      baseline = await bodyText(page);
+      ledger.set(key, { estado: 'intentando', at: now() });
+      await pub.loc.click({ timeout: 4000 }).catch(() => {});
+      clickedPublish = true;
+      break;
+    }
+    if (pub.count > 1) return out('publicar', 'Hay más de un botón Publicar visible. No pulsé ninguno.');
+    const next = await actionButton(page, /^(siguiente|next)$/i);
+    if (next.count !== 1) return out('siguiente', 'No encontré un único botón Siguiente ni Publicar. No pulsé nada más.', { botones: await buttonNames(page) });
+    if (!next.enabled) return out('siguiente', 'Siguiente está deshabilitado: falta completar algo en la ficha. No lo pulsé.', { botones: await buttonNames(page) });
+    await next.loc.click({ timeout: 4000 });
+    await new Promise(r => setTimeout(r, 1500));
+  }
+  if (!clickedPublish) return out('publicar', 'Después de Siguiente no apareció el botón Publicar. No publiqué.', { botones: await buttonNames(page) });
+
+  // A partir de aquí ya se pulsó Publicar: solo se observa. Nunca se vuelve a pulsar.
+  const deadline = Date.now() + waitMs;
+  let estado = 'incierto', evidencia = '', errorVisto = '';
+  while (Date.now() < deadline) {
+    await new Promise(r => setTimeout(r, 700));
+    let pathname = '', urlNow = '';
+    try { const u = new URL(page.url()); pathname = u.pathname; urlNow = u.origin + u.pathname; } catch {}
+    after = await bodyText(page);
+    const hasTitle = after.toLowerCase().includes(String(expected.title).toLowerCase());
+    const errNow = PUBLISH_ERROR.exec(after); if (errNow && !PUBLISH_ERROR.test(baseline)) { errorVisto = errNow[0]; }
+    if (PUBLISH_OK.test(after) || (ITEM_URL.test(pathname) && hasTitle)) { estado = 'publicada'; evidencia = PUBLISH_OK.exec(after)?.[0] || 'Facebook abrió la publicación con el título del anuncio'; ledger.set(key, { estado, url: urlNow, evidencia, at: now() }); return { ready: true, published: true, estado, url: urlNow, evidencia, step: 'publicado' }; }
+    if (PUBLISH_PENDING.test(after)) { estado = 'en_revision'; evidencia = (PUBLISH_PENDING.exec(after) || [''])[0]; break; }
+  }
+  if (estado === 'incierto' && errorVisto) { estado = 'error'; evidencia = errorVisto; }
+  let url = ''; try { const u = new URL(page.url()); url = u.origin + u.pathname; } catch {}
+  ledger.set(key, { estado, url, evidencia, at: now() });
+  if (estado === 'en_revision') return { ready: true, published: true, estado, url, evidencia, step: 'publicado' };
+  if (estado === 'error') return { ready: false, published: false, estado, url, evidencia, step: 'error_facebook', reason: 'Facebook mostró un error al publicar («' + evidencia + '»). No reintenté para evitar duplicados.' };
+  return { ready: false, published: false, estado: 'incierto', url, step: 'incierto',
+    reason: 'Pulsé Publicar una vez, pero no vi la confirmación de Facebook en 25 s. No reintenté para evitar un duplicado: revisa Mis anuncios o el monitor.' };
 }
 
 export { MARKETPLACE };

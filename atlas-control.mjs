@@ -9,7 +9,9 @@ export const ACCIONES_ATLAS = new Set(['ver', 'ir', 'scroll', 'captura', 'click'
 export const PATRON_RIESGO = /\b(publica\w*|publish\w*|post(ear|ea|s)?|compart\w*|share|enviar|env[ií]a\w*|send|submit|pagar|paga|pay\w*|compr\w*|buy|checkout|pedido|order|confirm\w*|elimin\w*|borr\w*|delete|remove|quitar|me gusta|like|reaccion\w*|coment\w*|comment|seguir|follow|unirme|unirse|join|promocion\w*|promot\w*|boost|impuls\w*|aceptar|accept|bloquear|block|reportar|report|siguiente paso: publicar|guardar borrador|save draft)\b/i;
 // En el formulario de Marketplace, avanzar o guardar también es un paso final.
 export const PATRON_FINAL_MARKETPLACE = /\b(siguiente|next|continuar|continue|guardar|save|borrador|draft|listo|done)\b/i;
-const esFormularioMarketplace = url => /^https:\/\/(?:www\.|m\.)?facebook\.com\/marketplace\/(?:create|edit)\b/i.test(String(url || ''));
+const esFormularioMarketplace = url => /^https:\/\/(?:www\.|m\.)?facebook\.com\/marketplace\/(?:create|edit)\b/i.test(String(url || ''))
+  // Solo pruebas locales: el formulario simulado también cuenta como formulario de Marketplace.
+  || (process.env.NODE_ENV !== 'production' && !!process.env.VENTASPRO_MARKETPLACE_TEST_URL && String(url || '').startsWith(process.env.VENTASPRO_MARKETPLACE_TEST_URL.split('?')[0]));
 
 export const PATRON_BUSQUEDA = /\b(buscar|busca|search|filtrar|filter)\b/i;
 

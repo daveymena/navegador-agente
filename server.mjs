@@ -12,7 +12,7 @@ import { compactMemory, memoryForPrompt, looksLikeFollowUp, resumePausedTask, re
 import { normalizeAction, ActionError } from './actions.mjs';
 import { demoFields, demoValues, demoControls, demoEvidence, validatePlan } from './planner-lab.mjs';
 
-import { prepareMarketplaceDraft, openMarketplaceForm, isMarketplaceForm, MARKETPLACE } from './marketplace-draft.mjs';
+import { prepareMarketplaceDraft, publishMarketplaceDraft, openMarketplaceForm, isMarketplaceForm, MARKETPLACE } from './marketplace-draft.mjs';
 import { crearVerificadorVentas, ventasOrigins, VENTAS_SESSION_MS } from './ventaspro-bridge.mjs';
 import { accionDesdeComando, motivoDeRiesgo, REGLA_SIN_CONFIRMAR } from './atlas-control.mjs';
 
@@ -31,6 +31,17 @@ const ventasNavigationOrigins = new Set([
 ]);
 // Negocio dueño de este navegador (un perfil persistente = un negocio).
 const ventasTenantId = Number(process.env.VENTASPRO_PANEL_TENANT_ID);
+// Registro persistente de intentos de publicación (una aprobación = un intento, aunque el servidor se reinicie).
+const marketplaceLedgerFile = path.join(config.dataDir, 'marketplace-publicaciones.json');
+const marketplaceLedger = {
+  data: (() => { try { return JSON.parse(fs.readFileSync(marketplaceLedgerFile, 'utf8')); } catch { return {}; } })(),
+  get(key) { return this.data[key] || null; },
+  set(key, value) {
+    this.data[key] = value;
+    const keys = Object.keys(this.data); for (const k of keys.slice(0, Math.max(0, keys.length - 500))) delete this.data[k];
+    try { fs.writeFileSync(marketplaceLedgerFile, JSON.stringify(this.data)); } catch {}
+  },
+};
 function grantDelNegocio(grant) {
   return grant && (!Number.isSafeInteger(ventasTenantId) || ventasTenantId < 1 || grant.sub === ventasTenantId) ? grant : null;
 }
@@ -164,6 +175,29 @@ async function ventasBridge(req, res, pathname) {
       await captureFrame();
       return json(res, 200, { ok: result.ready, result });
     } finally { ventasActionRunning = false; res.off('close', close); queueMicrotask(worker); }
+  }
+  if (pathname === '/api/ventaspro/marketplace-publish' && !req.headers.origin) {
+    // Publicación real: una aprobación firmada y de un solo uso, ligada a este anuncio. Los clics los da este endpoint,
+    // no el control genérico de Atlas (que sigue bloqueando Siguiente/Publicar sin confirmación).
+    const input = await readBody(req, 8192);
+    const grant = grantDelNegocio(verificarVentas(input?.ticket, 'marketplace-publish'));
+    const cmd = grant?.command;
+    if (!grant || !cmd || !Number.isSafeInteger(cmd.productId) || typeof cmd.title !== 'string' || !Number.isSafeInteger(cmd.price)
+      || typeof cmd.aprobacion !== 'string') return fail(res, 401, 'Acceso de Atlas no disponible.');
+    if (ventasActionRunning || state.mode !== 'agent' || state.activeTaskId) return fail(res, 409, 'El navegador está en control manual o ejecutando otra tarea.');
+    ventasActionRunning = true;
+    try {
+      await startBrowser();
+      const prueba = process.env.NODE_ENV !== 'production' && /^http:\/\/(?:127\.0\.0\.1|localhost):\d{2,5}\/[^\s]*$/.test(process.env.VENTASPRO_MARKETPLACE_TEST_URL || '')
+        ? process.env.VENTASPRO_MARKETPLACE_TEST_URL : null;
+      const accepts = prueba ? (u => u.split('?')[0] === prueba.split('?')[0]) : isMarketplaceForm;
+      const result = await browser.run(async () => publishMarketplaceDraft(await browser.prepare(), cmd, {
+        accepts, alive: () => state.mode === 'agent', ledger: marketplaceLedger,
+      }));
+      syncBrowserState();
+      await captureFrame();
+      return json(res, 200, { ok: result.published === true, result });
+    } finally { ventasActionRunning = false; queueMicrotask(worker); }
   }
   if (pathname !== '/api/ventaspro/control' || req.headers.origin) return fail(res, 404, 'Ruta desconocida.');
   const input = await readBody(req, 8192);

@@ -1,0 +1,110 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { chromium } from 'playwright';
+import { prepareMarketplaceDraft, publishMarketplaceDraft } from '../marketplace-draft.mjs';
+
+// Facebook simulado: paso 1 (ficha + Siguiente) -> paso 2 (Publicar) -> éxito / error / sin respuesta.
+const page1 = mode => '<!doctype html><meta charset=utf-8><title>Crear publicación</title><body>' +
+  '<div id=s1><button type=button id=addp onclick="document.getElementById(\'f\').click()">Añadir fotos o arrastrar y soltar</button><input id=f type=file multiple style="display:none"><div id=cnt>Se han adjuntado 0 fotos</div>' +
+  '<label>Título<input id=t></label><label>Precio<input id=p></label>' +
+  '<label>Categoría<select><option>Selecciona la categoría</option><option>Juguetes y juegos</option></select></label>' +
+  '<label>Estado<select><option>Selecciona el estado</option><option>Nuevo</option></select></label>' +
+  '<label>Descripción<textarea id=d></textarea></label>' +
+  '<div role=switch aria-checked=false>Publicar como artículo único</div>' +
+  '<button type=button id=sig onclick="window.sigClicks++;document.getElementById(\'s1\').hidden=true;document.getElementById(\'s2\').hidden=false">Siguiente</button></div>' +
+  '<div id=s2 hidden><label>Título<input id=t2 value=x></label><p>Opciones de entrega</p>' +
+  '<button type=button id=pub onclick="window.pubClicks++;publicar()">Publicar</button></div><div id=res></div>' +
+  '<script>window.sigClicks=0;window.pubClicks=0;document.getElementById("f").addEventListener("change",e=>{document.getElementById("cnt").textContent="Se han adjuntado "+e.target.files.length+" fotos"});' +
+  'function publicar(){const mode=' + JSON.stringify(mode) + ';setTimeout(()=>{' +
+  ' if(mode==="ok"){history.pushState({},"","/marketplace/item/123456");document.body.innerHTML="<h1>Peluche de prueba</h1><p>Tu anuncio se publicó en Marketplace.</p>";}' +
+  ' else if(mode==="review"){document.body.innerHTML="<p>Tu publicación está en revisión.</p>";}' +
+  ' else if(mode==="error"){document.getElementById("res").textContent="Algo salió mal. No se pudo publicar tu anuncio.";}' +
+  ' },400);}' +
+  '<\/script>';
+const draft = { productId: 429, title: 'Peluche de prueba', price: 89000, category: ['Juguetes y juegos'], condition: 'Nuevo', description: 'Ficha ficticia. No publicar.' };
+const jpg = Buffer.from('/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=', 'base64');
+const photos = [1, 2].map(n => ({ name: 'foto-' + n + '.jpg', mimeType: 'image/jpeg', buffer: jpg, hash: 'h' + n }));
+const memLedger = () => ({ d: {}, get(k) { return this.d[k] || null; }, set(k, v) { this.d[k] = v; } });
+
+async function setup(mode) {
+  const server = http.createServer((req, res) => { res.setHeader('content-type', 'text/html; charset=utf-8'); res.end(page1(mode)); });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const url = 'http://127.0.0.1:' + server.address().port + '/marketplace/create/item';
+  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH, args: ['--no-sandbox'] });
+  const page = await (await browser.newContext()).newPage();
+  page.setDefaultTimeout(4000);
+  await page.goto(url);
+  const accepts = u => u.startsWith(url) || /\/marketplace\//.test(u);
+  const prep = await prepareMarketplaceDraft(page, draft, photos, { accepts: u => u.split('?')[0] === url });
+  assert.equal(prep.ready, true, JSON.stringify(prep));
+  return { server, browser, page, accepts, close: async () => { await browser.close(); server.close(); } };
+}
+const exp = (extra = {}) => ({ productId: 429, title: draft.title, price: draft.price, aprobacion: 'turno-abc123', ...extra });
+const clicks = page => page.evaluate(() => ({ sig: window.sigClicks, pub: window.pubClicks })).catch(() => null);
+const skip = !process.env.PLAYWRIGHT_EXECUTABLE_PATH;
+
+test('éxito: Siguiente -> Publicar, detecta la confirmación de Facebook y no repite con la misma aprobación', { skip }, async () => {
+  const t = await setup('ok'); const ledger = memLedger();
+  try {
+    const r = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, ledger, waitMs: 6000 });
+    assert.equal(r.published, true, JSON.stringify(r));
+    assert.equal(r.estado, 'publicada');
+    assert.match(r.url, /\/marketplace\/item\/123456$/);
+    assert.equal(ledger.get('turno-abc123:429').estado, 'publicada');
+    // Reintento con la misma aprobación: no vuelve a pulsar nada.
+    const again = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, ledger, waitMs: 2000 });
+    assert.equal(again.repetido, true);
+    assert.equal(again.published, true);
+  } finally { await t.close(); }
+});
+
+test('error de Facebook: lo informa tal cual y no reintenta', { skip }, async () => {
+  const t = await setup('error'); const ledger = memLedger();
+  try {
+    const r = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, ledger, waitMs: 3000 });
+    assert.equal(r.published, false);
+    assert.equal(r.estado, 'error');
+    assert.match(r.reason, /Facebook mostró un error/);
+    assert.deepEqual(await clicks(t.page), { sig: 1, pub: 1 });
+    const again = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, ledger, waitMs: 1000 });
+    assert.equal(again.repetido, true);
+    assert.deepEqual(await clicks(t.page), { sig: 1, pub: 1 });
+  } finally { await t.close(); }
+});
+
+test('sin confirmación visible: queda como incierto, una sola pulsación', { skip }, async () => {
+  const t = await setup('silent'); const ledger = memLedger();
+  try {
+    const r = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, ledger, waitMs: 2500 });
+    assert.equal(r.published, false);
+    assert.equal(r.estado, 'incierto');
+    assert.deepEqual(await clicks(t.page), { sig: 1, pub: 1 });
+  } finally { await t.close(); }
+});
+
+test('en revisión cuenta como publicada pendiente', { skip }, async () => {
+  const t = await setup('review'); const ledger = memLedger();
+  try {
+    const r = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, ledger, waitMs: 4000 });
+    assert.equal(r.published, true);
+    assert.equal(r.estado, 'en_revision');
+  } finally { await t.close(); }
+});
+
+test('rechaza sin aprobación, con ficha distinta o sin ficha preparada: no pulsa nada', { skip }, async () => {
+  const t = await setup('ok'); const ledger = memLedger();
+  try {
+    assert.equal((await publishMarketplaceDraft(t.page, exp({ aprobacion: '' }), { accepts: t.accepts, ledger })).step, 'aprobacion');
+    assert.equal((await publishMarketplaceDraft(t.page, exp({ title: 'Otro título' }), { accepts: t.accepts, ledger })).step, 'ficha');
+    assert.equal((await publishMarketplaceDraft(t.page, exp({ productId: 430 }), { accepts: t.accepts, ledger })).step, 'ficha');
+    assert.equal((await publishMarketplaceDraft(t.page, exp({ price: 1 }), { accepts: t.accepts, ledger })).step, 'ficha');
+    assert.equal((await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, ledger: null })).step, 'aprobacion');
+    assert.equal((await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, ledger, alive: () => false })).step, 'formulario');
+    assert.deepEqual(await clicks(t.page), { sig: 0, pub: 0 });
+    // Otra pestaña sin ficha preparada.
+    const other = await t.page.context().newPage();
+    await other.goto(t.page.url());
+    assert.equal((await publishMarketplaceDraft(other, exp(), { accepts: t.accepts, ledger })).step, 'ficha');
+  } finally { await t.close(); }
+});
