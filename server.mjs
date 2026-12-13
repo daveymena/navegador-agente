@@ -14,6 +14,7 @@ import { demoFields, demoValues, demoControls, demoEvidence, validatePlan } from
 
 import { prepareMarketplaceDraft } from './marketplace-draft.mjs';
 import { crearVerificadorVentas, ventasOrigins, VENTAS_SESSION_MS } from './ventaspro-bridge.mjs';
+import { accionDesdeComando, motivoDeRiesgo, REGLA_SIN_CONFIRMAR } from './atlas-control.mjs';
 
 const config = loadConfig();
 const ventasSecret = config.ventasProEmbed ? process.env.VENTASPRO_BRIDGE_SECRET : undefined;
@@ -24,8 +25,15 @@ const ventasNavigationOrigins = new Set([
   'https://facebook.com', 'https://www.facebook.com', 'https://m.facebook.com',
   'https://business.facebook.com', 'https://adsmanager.facebook.com',
   ...ventasOrigins,
-  ...String(process.env.VENTASPRO_ATLAS_ORIGINS || '').split(',').map(s => s.trim()).filter(s => /^https:\/\/(?:[a-z0-9-]+\.)+[a-z]{2,}$/i.test(s)),
+  ...String(process.env.VENTASPRO_ATLAS_ORIGINS || '').split(',').map(s => s.trim()).filter(s => /^https:\/\/(?:[a-z0-9-]+\.)+[a-z]{2,}$/i.test(s)
+    // Solo para pruebas locales: un origen http de red privada, si la instalación lo permite.
+    || (config.allowPrivate && /^http:\/\/(?:127\.0\.0\.1|localhost):\d{2,5}$/i.test(s))),
 ]);
+// Negocio dueño de este navegador (un perfil persistente = un negocio).
+const ventasTenantId = Number(process.env.VENTASPRO_PANEL_TENANT_ID);
+function grantDelNegocio(grant) {
+  return grant && (!Number.isSafeInteger(ventasTenantId) || ventasTenantId < 1 || grant.sub === ventasTenantId) ? grant : null;
+}
 
 function ventasCookie(req) {
   const token = String(req.headers.cookie || '').match(/(?:^|;\s*)__Host-ventas_nav=([0-9a-f]{64})(?:;|$)/)?.[1];
@@ -103,7 +111,7 @@ async function ventasBridge(req, res, pathname) {
   }
   if (pathname === '/api/ventaspro/marketplace-draft' && !req.headers.origin) {
     const ticket = /^Bearer (\S+)$/.exec(req.headers.authorization || '')?.[1];
-    const grant = verificarVentas(ticket, 'marketplace-draft');
+    const grant = grantDelNegocio(verificarVentas(ticket, 'marketplace-draft'));
     if (!grant || !/^[0-9a-f]{64}$/.test(grant.digest || '')) return fail(res, 401, 'Acceso de Atlas no disponible.');
     const input = await readBody(req, 14 * 1024 * 1024);
     const digest = crypto.createHash('sha256').update(JSON.stringify(input)).digest('hex');
@@ -146,10 +154,31 @@ async function ventasBridge(req, res, pathname) {
   }
   if (pathname !== '/api/ventaspro/control' || req.headers.origin) return fail(res, 404, 'Ruta desconocida.');
   const input = await readBody(req, 8192);
-  const grant = verificarVentas(input?.ticket, 'control');
+  const grant = grantDelNegocio(verificarVentas(input?.ticket, 'control'));
   if (!grant) return fail(res, 401, 'Acceso de Atlas no disponible.');
-  const { accion, url, deltaY } = grant.command ?? {};
-  if (!['ir', 'ver', 'scroll', 'captura'].includes(accion)) return fail(res, 403, 'Esta acción no está habilitada desde Atlas.');
+  const cmd = grant.command ?? {};
+  const { accion, url } = cmd;
+  const traducida = accionDesdeComando(cmd);
+  if (traducida.error) return fail(res, traducida.status, traducida.error);
+  const confirmado = cmd.confirmado === true && typeof cmd.huella === 'string' && cmd.huella.length >= 8;
+  if (accion === 'estado_tarea' || accion === 'cancelar_tarea') {
+    const t = state.tasks.find(x => x.id === cmd.tareaId);
+    if (!t) return fail(res, 404, 'Tarea no encontrada.');
+    if (accion === 'cancelar_tarea') { cancelTask(t); changed(); }
+    return json(res, 200, { ok: true, result: { tarea: { id: t.id, status: t.status, steps: t.steps, result: t.result, error: t.error } } });
+  }
+  if (accion === 'tarea') {
+    if (state.mode !== 'agent' || state.activeTaskId || ventasActionRunning) return fail(res, 409, 'El navegador está en control manual o ejecutando otra tarea.');
+    const texto = String(cmd.texto || '').trim().slice(0, 1600);
+    if (!texto) return fail(res, 400, 'Describe la tarea.');
+    try {
+      const task = enqueueTask({ text: confirmado ? texto : texto + '\n\n' + REGLA_SIN_CONFIRMAR, startUrl: null, maxSteps: Math.min(60, Number(cmd.maxPasos) || 30) });
+      task.origen = 'ventaspro';
+      task.guardia = confirmado ? null : motivoDeRiesgo;
+      queueMicrotask(worker);
+      return json(res, 202, { ok: true, result: { tarea: { id: task.id, status: task.status } } });
+    } catch (error) { return fail(res, error.status || 400, error.message); }
+  }
   if (ventasActionRunning || state.mode !== 'agent' || state.activeTaskId) {
     return fail(res, 409, 'El navegador está en control manual o ejecutando otra tarea.');
   }
@@ -163,18 +192,31 @@ async function ventasBridge(req, res, pathname) {
       if (!ventasNavigationOrigins.has(target.origin)) return fail(res, 403, 'Atlas solo abre sitios habilitados en esta integración.');
       if (target.username || target.password) return fail(res, 400, 'No pongas credenciales en un enlace.');
       result = await browser.act({ type: 'goto', url: target.href });
-    } else if (accion === 'scroll') {
-      await browser.act({ type: 'scroll', deltaY: Math.max(-1600, Math.min(1600, Number(deltaY) || 400)) });
+    } else if (traducida.action) {
+      const action = traducida.action;
+      if (action.type === 'fill') {
+        const o = await browser.observe({ maxElements: 150, maxText: 200 });
+        const el = action.ref ? o.elements.find(e => e.ref === action.ref) : null;
+        if (el?.type === 'password' && !config.allowPasswords) return fail(res, 403, 'Atlas no escribe contraseñas; usa el control manual.');
+      }
+      const riesgo = motivoDeRiesgo(action, ['click', 'dblclick', 'press', 'fill', 'type', 'select'].includes(action.type)
+        ? await browser.observe({ maxElements: 150, maxText: 200 }) : null);
+      if (riesgo && !confirmado) {
+        return json(res, 403, { error: 'Acción pública o irreversible sin confirmar en VentasPro: ' + riesgo + '.', codigo: 'requiere_confirmacion' });
+      }
+      result = await browser.act(action);
     }
     syncBrowserState();
-    if (accion === 'ver') {
-      const o = await browser.observe({ maxElements: 32, maxText: 1800 });
+    if (accion === 'ver' || traducida.action) {
+      const o = await browser.observe({ maxElements: accion === 'ver' ? 60 : 32, maxText: accion === 'ver' ? 2400 : 1200 });
       result = { url: o.url, title: o.title, text: o.text, elements: o.elements
         .filter(e => !e.hidden && e.type !== 'password')
-        .map(e => ({ label: String(e.name || e.label || e.placeholder || '').slice(0, 120), tag: e.tag })) };
+        .map(e => ({ ref: e.ref, label: String(e.name || e.label || e.placeholder || '').slice(0, 120), tag: e.tag, role: e.role, disabled: !!e.disabled })) };
     }
     await captureFrame();
     return json(res, 200, { ok: true, result: result ? { url: result.url, title: result.title, text: result.text, elements: result.elements } : null });
+  } catch (error) {
+    return fail(res, 502, 'No se pudo confirmar la acción: ' + String(error?.message || '').slice(0, 160));
   } finally { ventasActionRunning = false; queueMicrotask(worker); }
 }
 ensureApiToken(config);
@@ -525,6 +567,7 @@ async function runAgentTask(task, signal) {
     llm,
     config,
     signal,
+    guard: task.guardia || null,
     control,
     onMessage: item => message('agent', item.text, item.actor || 'Navegador', item.kind || 'info'),
     onStep: entry => addStep(entry),
@@ -1408,7 +1451,7 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     const pathname = decodeURIComponent(url.pathname);
     res.setHeader('Content-Security-Policy', config.ventasProEmbed
-      ? 'frame-ancestors https://ventasproia.com https://www.ventasproia.com'
+      ? 'frame-ancestors ' + [...ventasOrigins].join(' ')
       : "frame-ancestors 'none'");
 
     if (req.method === 'GET' && pathname === '/healthz') {

@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict';
+import { createHmac, randomBytes } from 'node:crypto';
+import { test } from 'node:test';
+import { accionDesdeComando, motivoDeRiesgo } from '../atlas-control.mjs';
+import { startApp } from './helpers.mjs';
+
+test('clasifica acciones públicas o irreversibles', () => {
+  const obs = { elements: [{ ref: 'e1', name: 'Publicar' }, { ref: 'e2', name: 'Ver más' }, { ref: 'e3', name: 'Buscar en Facebook' }, { ref: 'e4', name: 'Me gusta' }] };
+  assert.match(motivoDeRiesgo({ type: 'click', ref: 'e1' }, obs), /Publicar/);
+  assert.match(motivoDeRiesgo({ type: 'click', ref: 'e4' }, obs), /Me gusta/);
+  assert.equal(motivoDeRiesgo({ type: 'click', ref: 'e2' }, obs), null);
+  assert.match(motivoDeRiesgo({ type: 'click', text: 'Enviar mensaje' }), /Enviar/);
+  assert.match(motivoDeRiesgo({ type: 'press', key: 'Enter', ref: 'e2' }, obs), /Enter/);
+  assert.equal(motivoDeRiesgo({ type: 'press', key: 'Enter', ref: 'e3' }, obs), null);
+  assert.match(motivoDeRiesgo({ type: 'fill', ref: 'e2', value: 'x', submit: true }, obs), /formulario/);
+  assert.equal(motivoDeRiesgo({ type: 'fill', ref: 'e2', value: 'Publicar' }, obs), null);
+  assert.equal(motivoDeRiesgo({ type: 'scroll', deltaY: 300 }), null);
+});
+
+test('traduce solo comandos admitidos', () => {
+  assert.equal(accionDesdeComando({ accion: 'publicar_marketplace' }).status, 403);
+  assert.deepEqual(accionDesdeComando({ accion: 'click', ref: 'e5' }).action, { type: 'click', ref: 'e5' });
+  assert.deepEqual(accionDesdeComando({ accion: 'escribir', campo: 'Título', valor: 'Hola' }).action, { type: 'fill', text: 'Título', value: 'Hola', submit: false });
+  assert.equal(accionDesdeComando({ accion: 'tecla', tecla: 'F12' }).status, 400);
+  assert.equal(accionDesdeComando({ accion: 'click' }).status, 400);
+});
+
+const secret = 'b2'.repeat(32);
+function sign(scope, command, sub = 7) {
+  const body = Buffer.from(JSON.stringify({ aud: 'navegador-ventaspro', scope, sub, exp: Date.now() + 25_000,
+    nonce: randomBytes(16).toString('hex'), command })).toString('base64url');
+  return body + '.' + createHmac('sha256', Buffer.from(secret, 'hex')).update(body).digest('hex');
+}
+
+test('el control de Atlas exige firma del negocio y confirmación para clics finales', async () => {
+  const app = await startApp({ env: { APP_PASSWORD: 'ClaveFicticia123', PUBLIC_ACCESS: '0', ALLOW_PRIVATE_NETWORK: '0',
+    VENTASPRO_EMBED: '1', VENTASPRO_BRIDGE_SECRET: secret, VENTASPRO_PANEL_TENANT_ID: '7' } });
+  try {
+    const control = ticket => fetch(app.baseUrl + '/api/ventaspro/control', { method: 'POST', body: JSON.stringify({ ticket }) });
+    assert.equal((await control(sign('control', { accion: 'ver' }, 8))).status, 401, 'otro negocio');
+    assert.equal((await control(sign('control', { accion: 'publicar_marketplace' }))).status, 403);
+    const sinConfirmar = await control(sign('control', { accion: 'click', texto: 'Publicar' }));
+    assert.equal(sinConfirmar.status, 403);
+    assert.equal((await sinConfirmar.json()).codigo, 'requiere_confirmacion');
+    assert.equal((await control(sign('control', { accion: 'estado_tarea', tareaId: '00000000-0000-0000-0000-000000000000' }))).status, 404);
+  } finally { await app.stop(); }
+});

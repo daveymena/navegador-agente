@@ -1,6 +1,10 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
-export const ventasOrigins = new Set(['https://ventasproia.com', 'https://www.ventasproia.com']);
+// Paneles de VentasPro que pueden incrustar/controlar este navegador. VENTASPRO_ORIGINS
+// (coma) permite otro dominio propio; solo https, salvo localhost para pruebas.
+const origenesExtra = String(process.env.VENTASPRO_ORIGINS || '').split(',').map(s => s.trim())
+  .filter(s => /^https:\/\/(?:[a-z0-9-]+\.)+[a-z]{2,}$/i.test(s) || /^http:\/\/(?:127\.0\.0\.1|localhost):\d{2,5}$/i.test(s));
+export const ventasOrigins = new Set(['https://ventasproia.com', 'https://www.ventasproia.com', ...origenesExtra]);
 export const VENTAS_SESSION_MS = 6 * 60_000;
 
 export function crearVerificadorVentas(secret, now = Date.now) {

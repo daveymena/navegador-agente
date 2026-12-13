@@ -275,8 +275,12 @@ export function normalizeDecision(raw) {
  * Recibe el controlador de navegador y un cliente LLM con la interfaz de llm.mjs.
  */
 export class BrowserAgent {
-  constructor({ browser, llm, config, onMessage = () => {}, onStep = () => {}, onCheckpoint = () => {}, control, signal }) {
+  constructor({ browser, llm, config, onMessage = () => {}, onStep = () => {}, onCheckpoint = () => {}, control, signal, guard = null }) {
     this.browser = browser;
+    // guard(action, observation) -> motivo | null. Bloquea acciones públicas o irreversibles
+    // en tareas que el panel que la pidió (VentasPro) no confirmó.
+    this.guard = typeof guard === 'function' ? guard : null;
+    this.guardBlocks = 0;
     this.llm = llm;
     this.config = config;
     this.onMessage = onMessage;
@@ -524,6 +528,15 @@ export class BrowserAgent {
         continue;
       }
 
+      const riesgo = this.guard ? this.guard(action, observation) : null;
+      if (riesgo) {
+        this.guardBlocks++;
+        this.message('Verificador', 'Bloqueado sin confirmación de VentasPro: ' + riesgo, 'warning');
+        this.step('Verificador', 'bloqueada', clip(riesgo, 200), 'error');
+        history.push({ paso: stepNumber, accion: action.type, resultado: 'BLOQUEADA: ' + riesgo + '. Requiere confirmación en VentasPro; no la repitas, termina con finish e informa.', url: observation.url });
+        if (this.guardBlocks >= 2) throw new AgentError('Me detuve antes de una acción pública o irreversible (' + riesgo + '). Confírmala en VentasPro con el botón «Confirmar».', 'requires_confirmation');
+        continue;
+      }
       const actionKey = loopActionKey(action);
       const attempts = (actionCounts.get(actionKey) || 0) + 1;
       actionCounts.set(actionKey, attempts);
