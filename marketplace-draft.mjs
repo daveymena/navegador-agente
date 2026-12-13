@@ -125,9 +125,79 @@ const L = {
   title: /^(título|titulo|title)$/i,
   price: /^(precio|price)$/i,
   category: /^(categoría|categoria|category)$/i,
-  condition: /^(estado|condición|condicion|condition)$/i,
   description: /^(descripción|descripcion|description)$/i,
 };
+
+// Estado no admite equivalencias: "Usado - Como nuevo" nunca vale por "Nuevo".
+async function selectCondition(page, condition, info) {
+  const expected = normalize(condition);
+  const combos = page.getByRole('combobox', { name: /^(estado|condici[oó]n|condition)(?:\s|:|$)/i });
+  const inspect = async () => {
+    const named = combos.filter({ visible: true });
+    const count = await named.count();
+    let combo = count === 1 ? named.first() : null;
+    if (count === 0) {
+      // Some custom controls expose no accessible name. Read their own leading label.
+      const controls = page.locator('[role=combobox]:visible');
+      const ownLabels = await controls.evaluateAll(nodes => nodes.map(node => {
+        const first = [...node.childNodes].map(child => child.nodeType === Node.TEXT_NODE ? child.textContent
+          : child instanceof HTMLElement ? child.innerText : '').find(text => text?.trim());
+        return (first || '').trim();
+      }));
+      const candidates = ownLabels.flatMap((label, i) => /^(estado|condici[oó]n|condition)\s*:?$/i.test(label) ? [i] : []);
+      if (candidates.length === 1) combo = controls.nth(candidates[0]);
+    }
+    if (!combo || !await combo.isEnabled()) return { kind: 'unclear' };
+    const raw = await combo.evaluate(el => {
+      if (el.getAttribute('aria-busy') === 'true' || el.getAttribute('aria-expanded') === 'true') return null;
+      if (el instanceof HTMLSelectElement) return [el.selectedOptions[0]?.label ?? ''];
+      // Read the collapsed control only, not the body, option list, or listing preview.
+      const rendered = node => {
+        if (node.nodeType === Node.TEXT_NODE) return node.textContent;
+        if (!(node instanceof HTMLElement) || node.matches('[hidden],[aria-hidden=true],[role=listbox],[role=menu],[role=option],[role=menuitem],[role=menuitemradio]')) return '';
+        const style = getComputedStyle(node);
+        if (style.display === 'none' || style.visibility !== 'visible') return '';
+        return [...node.childNodes].map(rendered).filter(t => t.trim()).join(' ');
+      };
+      const text = rendered(el);
+      return [el.getAttribute('aria-valuetext'), 'value' in el ? el.value : '', text];
+    }, undefined, { timeout: TIME });
+    if (!raw) return { kind: 'unclear', combo };
+    const values = [...new Set(raw.map(x => normalize(x).replace(/^(estado|condicion|condition)(?:\s*:\s*|\s+|$)/, ''))
+      .filter(x => x && !/^(?:selecciona|seleccionar|select|elige|choose)(?:$| (?:un |una |el |la |a |the )?(?:estado|condicion|condition))$/.test(x)))];
+    return { kind: values.length === 0 ? 'empty' : values.length === 1 && values[0] === expected ? 'match' : 'other', combo };
+  };
+  const before = await inspect();
+  if (before.kind === 'match') return true;
+  if (before.kind !== 'empty') { info.issue = before.kind; return false; }
+  const combo = before.combo;
+  if (await combo.evaluate(el => el instanceof HTMLSelectElement)) {
+    const labels = await combo.locator('option').evaluateAll((options) =>
+      options.filter(o => !o.disabled).map(o => o.label));
+    const matches = labels.filter(l => normalize(l) === expected);
+    if (matches.length !== 1) { info.issue = 'option'; return false; }
+    await combo.selectOption({ label: matches[0] }, { timeout: TIME });
+  } else {
+    await combo.click({ timeout: TIME });
+    if (await combo.getAttribute('aria-expanded') === 'false') await combo.press('ArrowDown', { timeout: TIME });
+    const controls = (await combo.getAttribute('aria-controls') || '').trim();
+    const menu = controls && /^[\w:.-]+$/.test(controls)
+      ? await unique(page.locator('[id=' + JSON.stringify(controls) + ']').filter({ visible: true }))
+      : await unique(page.getByRole('listbox').or(page.getByRole('menu')));
+    if (!menu) { info.issue = 'option'; return false; }
+    const options = menu.getByRole('option', { name: condition, exact: true })
+      .or(menu.getByRole('menuitemradio', { name: condition, exact: true }))
+      .or(menu.getByRole('menuitem', { name: condition, exact: true }))
+      .or(menu.getByRole('button', { name: condition, exact: true }));
+    const option = await unique(options);
+    if (!option || !await option.isEnabled()) { info.issue = 'option'; return false; }
+    await option.click({ timeout: TIME });
+  }
+  // Re-read a fresh control after React updates. Don't click again if verification fails.
+  const ok = await verifyWait(async () => (await inspect()).kind, kind => kind === 'match');
+  if (!ok) info.issue = 'verification';
+  return ok;
+}
 
 const PHOTO_UPLOAD_ERROR = /(?:lo sentimos[^.\n]{0,80}(?:error|intentarlo)|no (?:pudimos|se pudo) (?:subir|cargar|procesar|adjuntar).{0,45}(?:foto|imagen)|error al (?:subir|cargar|procesar).{0,45}(?:foto|imagen)|(?:could not|couldn.t|unable to) (?:upload|process).{0,45}(?:photo|image))/i;
 
@@ -199,12 +269,12 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
   saved.ready = false;
   let step = 'titulo';
   try {
-    const catInfo = {};
+    const catInfo = {}, conditionInfo = {};
     const operations = [
       ['titulo', () => writeField(page, L.title, draft.title)],
       ['precio', () => writeField(page, L.price, String(draft.price), (a,b) => a.replace(/[^0-9]/g, '') === b)],
       ['categoria', () => selectExact(page, L.category, draft.category, catInfo)],
-      ['estado', () => selectExact(page, L.condition, [draft.condition])],
+      ['estado', () => selectCondition(page, draft.condition, conditionInfo)],
       ['descripcion', async () => {
         if (!await textField(page, L.description)) {
           // Facebook agrupa la descripción bajo «Más detalles»: solo se expande, no se envía nada.
@@ -219,6 +289,9 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
       if (!routeStillValid()) return failure(step, 'La página cambió o se pausó el control.');
       if (!await operation()) {
         const f = failure(step, 'No pude verificar un único valor. Conservé la ficha para revisar.');
+        if (key === 'estado') f.reason = conditionInfo.issue === 'option'
+          ? 'No encontré una única opción exacta para el estado solicitado en su menú. No cambié el estado ni envié fotos.'
+          : 'No pude confirmar el estado solicitado en el selector de Marketplace. Conservé la ficha sin enviar fotos.';
         if (key === 'categoria' && catInfo.available) {
           f.reason = 'La categoría «' + draft.category.join(' > ') + '» no existe en Marketplace. Opciones reales: ' + catInfo.available.join(', ') + '. Conservé la ficha; elige una de esas.';
           f.opciones = catInfo.available;
