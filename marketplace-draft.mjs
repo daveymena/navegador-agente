@@ -289,7 +289,9 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
     return out('aprobacion', 'Falta la aprobación de este anuncio. No pulsé nada.');
   }
   const key = expected.aprobacion + ':' + expected.productId;
-  const previo = ledger.get(key);
+  let previo;
+  try { previo = ledger.get(key); }
+  catch { return out('registro_no_disponible', 'No puedo comprobar publicaciones anteriores. No pulsé Publicar.'); }
   if (previo) {
     return { ...base, ready: false, step: 'ya_intentado', repetido: true, published: previo.estado === 'publicada' || previo.estado === 'en_revision',
       estado: previo.estado, url: previo.url, evidencia: previo.evidencia,
@@ -314,7 +316,8 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
       if (!pub.enabled) return out('publicar', 'El botón Publicar está deshabilitado: Facebook pide completar algo. No lo pulsé.', { botones: await buttonNames(page) });
       // Anotar ANTES de pulsar: si algo falla después, jamás se repite.
       baseline = await bodyText(page);
-      ledger.set(key, { estado: 'intentando', at: now() });
+      try { ledger.set(key, { estado: 'intentando', at: now() }); }
+      catch { return out('registro_no_disponible', 'No pude guardar el intento para evitar duplicados. No pulsé Publicar.'); }
       await pub.loc.click({ timeout: 4000 }).catch(() => {});
       clickedPublish = true;
       break;
@@ -331,6 +334,10 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
   // A partir de aquí ya se pulsó Publicar: solo se observa. Nunca se vuelve a pulsar.
   const deadline = Date.now() + waitMs;
   let estado = 'incierto', evidencia = '', errorVisto = '';
+  const guardarResultado = (value) => {
+    // La reserva ya quedó guardada antes del clic; si falla esta actualización, no se pierde.
+    try { ledger.set(key, value); } catch {}
+  };
   while (Date.now() < deadline) {
     await new Promise(r => setTimeout(r, 700));
     let pathname = '', urlNow = '';
@@ -338,12 +345,12 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
     after = await bodyText(page);
     const hasTitle = after.toLowerCase().includes(String(expected.title).toLowerCase());
     const errNow = PUBLISH_ERROR.exec(after); if (errNow && !PUBLISH_ERROR.test(baseline)) { errorVisto = errNow[0]; }
-    if (PUBLISH_OK.test(after) || (ITEM_URL.test(pathname) && hasTitle)) { estado = 'publicada'; evidencia = PUBLISH_OK.exec(after)?.[0] || 'Facebook abrió la publicación con el título del anuncio'; ledger.set(key, { estado, url: urlNow, evidencia, at: now() }); return { ready: true, published: true, estado, url: urlNow, evidencia, step: 'publicado' }; }
+    if (PUBLISH_OK.test(after) || (ITEM_URL.test(pathname) && hasTitle)) { estado = 'publicada'; evidencia = PUBLISH_OK.exec(after)?.[0] || 'Facebook abrió la publicación con el título del anuncio'; guardarResultado({ estado, url: urlNow, evidencia, at: now() }); return { ready: true, published: true, estado, url: urlNow, evidencia, step: 'publicado' }; }
     if (PUBLISH_PENDING.test(after)) { estado = 'en_revision'; evidencia = (PUBLISH_PENDING.exec(after) || [''])[0]; break; }
   }
   if (estado === 'incierto' && errorVisto) { estado = 'error'; evidencia = errorVisto; }
   let url = ''; try { const u = new URL(page.url()); url = u.origin + u.pathname; } catch {}
-  ledger.set(key, { estado, url, evidencia, at: now() });
+  guardarResultado({ estado, url, evidencia, at: now() });
   if (estado === 'en_revision') return { ready: true, published: true, estado, url, evidencia, step: 'publicado' };
   if (estado === 'error') return { ready: false, published: false, estado, url, evidencia, step: 'error_facebook', reason: 'Facebook mostró un error al publicar («' + evidencia + '»). No reintenté para evitar duplicados.' };
   return { ready: false, published: false, estado: 'incierto', url, step: 'incierto',

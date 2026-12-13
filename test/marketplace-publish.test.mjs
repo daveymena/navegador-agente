@@ -108,3 +108,14 @@ test('rechaza sin aprobación, con ficha distinta o sin ficha preparada: no puls
     assert.equal((await publishMarketplaceDraft(other, exp(), { accepts: t.accepts, ledger })).step, 'ficha');
   } finally { await t.close(); }
 });
+
+test('si no puede reservar el intento, no pulsa Publicar', { skip }, async () => {
+  const t = await setup('ok');
+  try {
+    const ledger = { get: () => null, set() { throw new Error('Almacenamiento no disponible'); } };
+    const r = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, ledger, waitMs: 3000 });
+    assert.equal(r.step, 'registro_no_disponible');
+    assert.equal(r.published, false);
+    assert.equal((await clicks(t.page)).pub, 0);
+  } finally { await t.close(); }
+});

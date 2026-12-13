@@ -1,3 +1,4 @@
+import { createMarketplaceLedger } from './marketplace-ledger.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -31,17 +32,7 @@ const ventasNavigationOrigins = new Set([
 ]);
 // Negocio dueño de este navegador (un perfil persistente = un negocio).
 const ventasTenantId = Number(process.env.VENTASPRO_PANEL_TENANT_ID);
-// Registro persistente de intentos de publicación (una aprobación = un intento, aunque el servidor se reinicie).
-const marketplaceLedgerFile = path.join(config.dataDir, 'marketplace-publicaciones.json');
-const marketplaceLedger = {
-  data: (() => { try { return JSON.parse(fs.readFileSync(marketplaceLedgerFile, 'utf8')); } catch { return {}; } })(),
-  get(key) { return this.data[key] || null; },
-  set(key, value) {
-    this.data[key] = value;
-    const keys = Object.keys(this.data); for (const k of keys.slice(0, Math.max(0, keys.length - 500))) delete this.data[k];
-    try { fs.writeFileSync(marketplaceLedgerFile, JSON.stringify(this.data)); } catch {}
-  },
-};
+const marketplaceLedger = createMarketplaceLedger(path.join(config.dataDir, 'marketplace-publicaciones.json'));
 function grantDelNegocio(grant) {
   return grant && (!Number.isSafeInteger(ventasTenantId) || ventasTenantId < 1 || grant.sub === ventasTenantId) ? grant : null;
 }
