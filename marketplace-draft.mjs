@@ -374,6 +374,46 @@ const PUBLISH_ERROR = /(no se pudo publicar|no pudimos publicar|algo sali[oó] m
 const ITEM_URL = /^\/marketplace\/(item\/\d+|you\/selling|selling|profile|you\/listings)(?:[/?]|$)/i;
 
 async function bodyText(page) { return await page.locator('body').innerText().catch(() => ''); }
+// Keep an exact city match (Cali is not Mexicali or a borough).
+const CITY_LABEL = /^(ubicaci[oó]n|location|ciudad|city)$/i;
+function cityKey(value) {
+  const key = normalize(value);
+  return key && key.length <= 100 && /^[a-z0-9][a-z0-9 .,'-]*$/.test(key) ? key : null;
+}
+function oneCity(text, city) {
+  return cityKey(text) === city;
+}
+async function verifiedMarketplaceCity(page, city) {
+  if (!city) return false;
+  const fields = page.getByRole('textbox', { name: CITY_LABEL })
+    .or(page.getByRole('combobox', { name: CITY_LABEL }))
+    .or(page.getByLabel(CITY_LABEL).and(page.locator('input')))
+    .filter({ visible: true });
+  if (await fields.count() !== 1) return false;
+  const field = fields.first();
+  if (!await field.isEnabled() || await field.getAttribute('aria-expanded') === 'true') return false;
+  if (!oneCity(await valueOf(field), city)) return false;
+  // Entering text alone is not enough. Facebook's listing preview must also
+  // show that city as the listing's location, not in a suggestion or search filter.
+  const visible = await bodyText(page);
+  const preview = /(?:^|\n)\s*(?:vista previa(?: de la publicaci[oó]n)?|preview)\s*(?:\n|$)/i.exec(visible);
+  if (!preview) return false;
+  const body = visible.slice(preview.index + preview[0].length);
+  // The location banner is above the details and user-written description.
+  const lines = body.split(/\r?\n/).map(line => line.trim()).filter(Boolean).slice(0, 12);
+  const details = lines.findIndex(line => /^(detalles|details)$/i.test(line));
+  if (details >= 0) lines.length = details;
+  const locations = [];
+  for (let i = 0; i < lines.length; i++) {
+    const here = lines[i].trim();
+    const message = /^(?:publicad[oa]\b.+?\ben|listed\b.+?\bin)\s*(.*)$/i.exec(here);
+    if (!message) continue;
+    const value = (message[1].trim() || lines[i + 1]?.trim() || '').replace(/\.$/, '');
+    if (value) locations.push(value);
+  }
+  return locations.length === 1 && oneCity(locations[0], city);
+}
+
 async function actionButton(page, name) {
   const loc = page.getByRole('button', { name }).filter({ visible: true });
   await loc.first().waitFor({ timeout: 1500 }).catch(() => {});
@@ -409,6 +449,11 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
   // Si el campo de título es visible debe seguir siendo el aprobado (en un paso posterior ya no se muestra).
   const titleNow = await textField(page, L.title);
   if (titleNow && await valueOf(titleNow) !== expected.title) return out('ficha', 'El título del formulario ya no es el aprobado. No pulsé nada.');
+
+  const expectedCity = cityKey(expected.city);
+  if (!expectedCity || !await verifiedMarketplaceCity(page, expectedCity).catch(() => false)) {
+    return out('ubicacion', 'La ciudad de la ficha no está verificada o no coincide con la aprobada. No pulsé Siguiente ni Publicar.');
+  }
 
   const confirmedPhotos = await verifyMarketplacePhotos(page, saved.photoCount, () => accepts(page.url()) && alive(), { waitMs: 1800 });
   if (!confirmedPhotos.ready) return out(confirmedPhotos.step, confirmedPhotos.reason + ' No pulsé Siguiente ni Publicar.');
