@@ -87,3 +87,45 @@ test('si hay varios campos de archivo, usa el botón «Añadir fotos» y comprue
     assert.deepEqual(await page.evaluate(() => ({ sig: window.sig, borr: window.borr })), { sig: 0, borr: 0 });
   } finally { await browser.close(); }
 });
+
+test('Estado compuesto y menú alternativo: verifica Nuevo, carga 4 fotos una vez, sin publicar', { skip: !process.env.PLAYWRIGHT_EXECUTABLE_PATH }, async () => {
+  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH, args: ['--no-sandbox'] });
+  try {
+    const page = await browser.newPage();
+    await page.setContent(html
+      .replace('aria-label="Estado" aria-expanded=false id=est', 'aria-controls="estlist" id=est')
+      .replace('role=listbox aria-label=Estado', 'role=menu aria-label=Estado')
+      .replace('o.setAttribute("role","option")', 'o.setAttribute("role","menuitemradio")')
+      .replace('document.getElementById("est").textContent=n', 'document.getElementById("est").innerHTML="<span>Estado</span><span>"+n+"</span><span style=display:none>Usado</span>"')
+      .replace('window.sig=0;', 'window.sig=0;window.loads=0;')
+      .replace('e=>{document.getElementById("cnt")', 'e=>{window.loads++; document.getElementById("cnt")'));
+    const accepts = u => u === 'about:blank';
+    for (let i = 0; i < 2; i++) {
+      const r = await prepareMarketplaceDraft(page, draft, photos, { accepts });
+      assert.equal(r.ready, true, JSON.stringify(r));
+      assert.equal(r.published, false);
+      assert.equal(r.files, 4);
+    }
+    assert.deepEqual(await page.evaluate(() => [window.loads, window.sig, window.borr]), [1,0,0]);
+  } finally { await browser.close(); }
+});
+
+test('Estado: Usado - Como nuevo, evidencia en conflicto o un control ambiguo nunca habilitan fotos', { skip: !process.env.PLAYWRIGHT_EXECUTABLE_PATH }, async () => {
+  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH, args: ['--no-sandbox'] });
+  try {
+    const variants = [
+      html.replace('>Estado</div><div id=estlist', '>Estado<span>Usado - Como nuevo</span></div><div id=estlist'),
+      html.replace('aria-expanded=false id=est', 'aria-valuetext="Usado" aria-expanded=false id=est').replace('>Estado</div><div id=estlist', '>Estado<span>Nuevo</span></div><div id=estlist'),
+      html.replace('<div id=estlist', '<div role=combobox aria-label=Estado>Nuevo</div><div id=estlist'),
+    ];
+    for (const fixture of variants) {
+      const page = await browser.newPage();
+      await page.setContent(fixture);
+      const r = await prepareMarketplaceDraft(page, draft, photos, { accepts: u => u === 'about:blank' });
+      assert.equal(r.step, 'estado', JSON.stringify(r));
+      assert.equal(r.published, false);
+      assert.equal(await page.locator('#cnt').textContent(), 'Se han adjuntado 0 fotos');
+      await page.close();
+    }
+  } finally { await browser.close(); }
+});
