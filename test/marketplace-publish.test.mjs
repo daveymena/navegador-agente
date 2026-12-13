@@ -11,6 +11,7 @@ const page1 = mode => '<!doctype html><meta charset=utf-8><title>Crear publicaci
   '<label>Categoría<select><option>Selecciona la categoría</option><option>Juguetes y juegos</option></select></label>' +
   '<label>Estado<select><option>Selecciona el estado</option><option>Nuevo</option></select></label>' +
   '<label>Descripción<textarea id=d></textarea></label>' +
+  '<label>Ubicación<input id=ciudad value=Cali></label><h2>Vista previa</h2><p id=ciudadPreview>Publicado hace unos segundos en Cali</p>' +
   '<div role=switch aria-checked=false>Publicar como artículo único</div>' +
   '<button type=button id=sig onclick="window.sigClicks++;document.getElementById(\'s1\').hidden=true;document.getElementById(\'s2\').hidden=false">Siguiente</button></div>' +
   '<div id=s2 hidden><label>Título<input id=t2 value=x></label><p>Opciones de entrega</p>' +
@@ -40,7 +41,7 @@ async function setup(mode) {
   assert.equal(prep.ready, true, JSON.stringify(prep));
   return { server, browser, page, accepts, close: async () => { await browser.close(); server.close(); } };
 }
-const exp = (extra = {}) => ({ productId: 429, title: draft.title, price: draft.price, aprobacion: 'turno-abc123', ...extra });
+const exp = (extra = {}) => ({ productId: 429, title: draft.title, price: draft.price, city: 'Cali', aprobacion: 'turno-abc123', ...extra });
 const clicks = page => page.evaluate(() => ({ sig: window.sigClicks, pub: window.pubClicks })).catch(() => null);
 const skip = !process.env.PLAYWRIGHT_EXECUTABLE_PATH;
 
@@ -128,5 +129,25 @@ test('si desaparecen las fotos tras la preparación no avanza ni publica', { ski
     assert.equal(r.step, 'fotos_no_verificadas');
     assert.deepEqual(await clicks(t.page), { sig: 0, pub: 0 });
     assert.equal(ledger.get('turno-abc123:429'), null);
+  } finally { await t.close(); }
+});
+
+
+test('no pulsa nada si la ciudad no fue aprobada, no está seleccionada o no coincide', { skip }, async () => {
+  const t = await setup('ok');
+  const l = memLedger();
+  try {
+    const missing = await publishMarketplaceDraft(t.page, exp({ city: undefined }), { accepts: t.accepts, ledger: l });
+    assert.equal(missing.step, 'ubicacion');
+    const wrong = await publishMarketplaceDraft(t.page, exp({ city: 'Stellenbosch' }), { accepts: t.accepts, ledger: l });
+    assert.equal(wrong.step, 'ubicacion');
+    await t.page.locator('#ciudad').fill('Cali');
+    await t.page.locator('#ciudadPreview').evaluate(el => { el.textContent = 'Publicado hace unos segundos en Stellenbosch'; });
+    assert.equal((await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, ledger: l })).step, 'ubicacion');
+    await t.page.locator('#ciudad').fill('Mexicali');
+    await t.page.locator('#ciudadPreview').evaluate(el => { el.textContent = 'Publicado hace unos segundos en Mexicali'; });
+    assert.equal((await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, ledger: l })).step, 'ubicacion');
+    assert.deepEqual(await clicks(t.page), { sig: 0, pub: 0 });
+    assert.deepEqual(l.d, {});
   } finally { await t.close(); }
 });
