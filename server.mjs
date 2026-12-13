@@ -13,7 +13,7 @@ import { compactMemory, memoryForPrompt, looksLikeFollowUp, resumePausedTask, re
 import { normalizeAction, ActionError } from './actions.mjs';
 import { demoFields, demoValues, demoControls, demoEvidence, validatePlan } from './planner-lab.mjs';
 
-import { prepareMarketplaceDraft, publishMarketplaceDraft, openMarketplaceForm, isMarketplaceForm, MARKETPLACE } from './marketplace-draft.mjs';
+import { prepareMarketplaceDraft, publishMarketplaceDraft, openMarketplaceForm, isMarketplaceForm, MARKETPLACE , cityKey } from './marketplace-draft.mjs';
 import { crearVerificadorVentas, ventasOrigins, VENTAS_SESSION_MS } from './ventaspro-bridge.mjs';
 import { accionDesdeComando, motivoDeRiesgo, REGLA_SIN_CONFIRMAR } from './atlas-control.mjs';
 import { publishSocialPost, abrirInicioDeSesion, validarPedidoSocial, detectarSesiones, origenDePruebaSocial, urlDeAcceso, REDES_ACCESO } from './social-publish.mjs';
@@ -147,6 +147,7 @@ async function ventasBridge(req, res, pathname) {
       if (!formatOk) return fail(res, 400, 'El archivo no es una imagen compatible.');
       files.push({ name: image.name, mimeType: image.mimeType, buffer, hash: crypto.createHash('sha256').update(buffer).digest('hex') });
     }
+    if (!cityKey(cmd.city)) return json(res, 200, { ok: false, result: { published: false, step: 'ubicacion', reason: 'La aprobación no incluye una ciudad válida. No pulsé nada.' } });
     if (ventasActionRunning || state.mode !== 'agent' || state.activeTaskId) return fail(res, 409, 'El navegador está en control manual o ejecutando otra tarea.');
     ventasActionRunning = true;
     const close = () => { disconnected = true; };
