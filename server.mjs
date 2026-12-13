@@ -1550,7 +1550,14 @@ const server = http.createServer(async (req, res) => {
       : "frame-ancestors 'none'");
 
     if (req.method === 'GET' && pathname === '/healthz') {
-      return json(res, 200, { ok: true, version: VERSION });
+      // No arranca Chromium: un healthcheck no puede reintentar el navegador en bucle.
+      const browserState = browser.healthState();
+      const ok = browserState.status !== 'error';
+      return json(res, ok ? 200 : 503, {
+        ok, version: VERSION, browserReady: Boolean(browser.ready), browser: browserState.status,
+        busy: Boolean(ventasActionRunning || state.activeTaskId),
+        ...(browserState.error ? { browserError: browserState.error } : {})
+      });
     }
     if (pathname.startsWith('/api/ventaspro/')) return await ventasBridge(req, res, pathname);
     if (pathname.startsWith('/api/v1/')) {

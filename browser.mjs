@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { isMarketplaceForm } from './marketplace-draft.mjs';
 
 const require = createRequire(import.meta.url);
+const PROFILE_LOCKS = ['SingletonLock', 'SingletonSocket', 'SingletonCookie'];
 const SEARCH_URL = 'https://duckduckgo.com/?q=';
 const PRIVATE_HOSTS = /^(localhost|.*\.local|.*\.internal|127\.|10\.|192\.168\.|169\.254\.|::1|\[::1\]|0\.0\.0\.0)/i;
 const KEY_PATTERN = /^(?:(?:Control|Shift|Alt|Meta)\+)*(?:[A-Za-z0-9]|Enter|Tab|Escape|Backspace|Delete|Space|Insert|Home|End|PageUp|PageDown|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|F(?:[1-9]|1[0-2]))$/;
@@ -18,6 +19,55 @@ export class BrowserError extends Error {
 
 function isPrivateHost(hostname) {
   return PRIVATE_HOSTS.test(String(hostname || '').toLowerCase());
+}
+
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === 'EPERM';
+  }
+}
+
+// Chrome deja SingletonLock como enlace «host-pid». Tras un kill o un OOM el
+// proceso ya no existe, pero el enlace sigue y el siguiente arranque falla.
+// Solo se borran esos tres nombres, y solo si el pid no está vivo. El perfil
+// (cookies, sesión de Facebook) no se toca.
+export function releaseStaleProfileLock(profileDir) {
+  if (!profileDir) return false;
+  const lockPath = path.join(profileDir, 'SingletonLock');
+  let stale = false;
+  try {
+    const stat = fs.lstatSync(lockPath);
+    if (stat.isDirectory()) return false;
+    const target = stat.isSymbolicLink() ? fs.readlinkSync(lockPath) : fs.readFileSync(lockPath, 'utf8');
+    const match = String(target).match(/-(\d+)\s*$/);
+    stale = !match || !pidAlive(Number(match[1]));
+  } catch (error) {
+    if (error?.code === 'ENOENT') {
+      // Sin el lock principal no hay prueba de que los otros archivos estén huérfanos.
+      return false;
+    }
+    stale = true;
+  }
+  if (!stale) return false;
+  let removed = false;
+  for (const name of PROFILE_LOCKS) {
+    const file = path.join(profileDir, name);
+    try {
+      const stat = fs.lstatSync(file);
+      if (stat.isDirectory()) continue;
+      fs.unlinkSync(file);
+      removed = true;
+    } catch {}
+  }
+  return removed;
+}
+
+function isProfileLockError(error) {
+  return /singleton|already in use by another|profile appears to be in use|process singleton/i.test(String(error?.message || error || ''));
 }
 
 /**
@@ -138,6 +188,22 @@ export class BrowserController {
     this.streamClient = null;
     this.streamPage = null;
     this.streaming = false;
+    this.browserStatus = 'detenido';
+    this.lastBrowserError = '';
+    this.recovering = null;
+  }
+
+  jobTimeoutMs() {
+    const value = Number(this.config?.limits?.browserJobMs);
+    return Number.isFinite(value) && value >= 50 ? value : 180_000;
+  }
+
+  healthState() {
+    if (this.browserStatus === 'recuperando') return { status: 'recuperando', error: '' };
+    if (this.ready) return { status: 'listo', error: '' };
+    if (this.starting) return { status: 'iniciando', error: '' };
+    if (this.browserStatus === 'error' || this.lastBrowserError) return { status: 'error', error: this.lastBrowserError };
+    return { status: 'detenido', error: '' };
   }
 
   get ready() {
@@ -180,9 +246,80 @@ export class BrowserController {
 
   run(fn) {
     this.pending++;
-    const next = this.chain.then(fn, fn);
+    const execute = () => this.withDeadline(fn, { recover: true });
+    const next = this.chain.then(execute, execute);
+    // El eslabón de la cola siempre termina: un trabajo colgado no bloquea el siguiente.
     this.chain = next.catch(() => {}).finally(() => { this.pending--; });
     return next;
+  }
+
+  withDeadline(fn, { recover = false } = {}) {
+    const timeoutMs = this.jobTimeoutMs();
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reject(new BrowserError('El navegador no respondió a tiempo. Se reinicia Chromium.', 'job_timeout'));
+        if (recover) this.restartHungBrowser().catch(() => {});
+      }, timeoutMs);
+      Promise.resolve().then(fn).then(value => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      }, error => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(error);
+      });
+    });
+  }
+
+  restartHungBrowser() {
+    if (this.recovering) return this.recovering;
+    this.recovering = this.forceRestart().finally(() => { this.recovering = null; });
+    return this.recovering;
+  }
+
+  async forceRestart() {
+    this.browserStatus = 'recuperando';
+    const context = this.context;
+    const child = context?.browser?.()?.process?.() || null;
+    this.context = null;
+    this.activeId = null;
+    this.pageIds.clear();
+    this.titles.clear();
+    this.refFrames.clear();
+    this.streaming = false;
+    this.streamClient = null;
+    this.streamPage = null;
+    if (context) {
+      await Promise.race([
+        context.close().catch(() => {}),
+        new Promise(resolve => setTimeout(resolve, 2500))
+      ]);
+    }
+    if (child && child.exitCode == null && !child.killed) {
+      try { child.kill('SIGKILL'); } catch {}
+    }
+    const lockFile = this.config?.profileDir ? path.join(this.config.profileDir, 'SingletonLock') : '';
+    const lockExists = () => { try { fs.lstatSync(lockFile); return true; } catch { return false; } };
+    for (let attempt = 0; attempt < 5; attempt++) {
+      if (releaseStaleProfileLock(this.config?.profileDir)) break;
+      if (!lockFile || !lockExists()) break;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    try {
+      await this.launch();
+      this.browserStatus = this.ready ? 'listo' : 'detenido';
+      if (this.ready) this.lastBrowserError = '';
+    } catch (error) {
+      this.browserStatus = 'error';
+      this.lastBrowserError = String(error?.message || error).slice(0, 300);
+      throw error;
+    }
   }
 
   async sync() {
@@ -264,13 +401,38 @@ export class BrowserController {
   }
 
   async start() {
+    if (this.recovering) {
+      await this.recovering.catch(() => {});
+      if (this.ready) return this;
+    }
     if (this.ready) return this;
     if (this.starting) return this.starting;
-    this.starting = this.launch().finally(() => { this.starting = null; });
+    this.browserStatus = 'iniciando';
+    this.starting = this.launch().then(result => {
+      if (this.ready) {
+        this.browserStatus = 'listo';
+        this.lastBrowserError = '';
+      }
+      return result;
+    }).catch(error => {
+      this.browserStatus = 'error';
+      this.lastBrowserError = String(error?.message || error).slice(0, 300);
+      throw error;
+    }).finally(() => { this.starting = null; });
     return this.starting;
   }
 
   async launch() {
+    releaseStaleProfileLock(this.config?.profileDir);
+    try {
+      return await this.launchOnce();
+    } catch (error) {
+      if (!isProfileLockError(error) || !releaseStaleProfileLock(this.config?.profileDir)) throw error;
+      return await this.launchOnce();
+    }
+  }
+
+  async launchOnce() {
     const { chromium } = this.playwright || (this.playwright = require('playwright'));
     const options = {
       headless: this.config.chrome.headless,

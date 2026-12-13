@@ -141,7 +141,10 @@ export function loadConfig(env = process.env) {
       captureIntervalMs: int(env.CAPTURE_INTERVAL_MS, 40, { min: 20, max: 5000 }),
       captureQuality: int(env.CAPTURE_QUALITY, 50, { min: 20, max: 90 }),
       maxElements: int(env.MAX_ELEMENTS, 150, { min: 20, max: 400 }),
-      maxText: int(env.MAX_TEXT, 8000, { min: 500, max: 40000 })
+      maxText: int(env.MAX_TEXT, 8000, { min: 500, max: 40000 }),
+      // Tope de un trabajo del navegador. Si la página no responde, se suelta el
+      // candado y se reinicia Chromium en lugar de dejar el servicio ocupado.
+      browserJobMs: int(env.BROWSER_JOB_MS, 180000, { min: 1000, max: 900000 })
     },
     demo: {
       url: `http://127.0.0.1:${port}/demo`
