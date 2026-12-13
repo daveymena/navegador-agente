@@ -232,13 +232,17 @@ async function ventasBridge(req, res, pathname) {
       result = await browser.act({ type: 'goto', url: target.href });
     } else if (traducida.action) {
       const action = traducida.action;
-      if (action.type === 'fill') {
-        const o = await browser.observe({ maxElements: 150, maxText: 200 });
-        const el = action.ref ? o.elements.find(e => e.ref === action.ref) : null;
-        if (el?.type === 'password' && !config.allowPasswords) return fail(res, 403, 'Atlas no escribe contraseñas; usa el control manual.');
+      // Revalidar sin renumerar: un botón que aparece antes no debe heredar un ref ya mostrado.
+      const vista = ['click', 'dblclick', 'press', 'fill', 'type', 'select'].includes(action.type)
+        ? await browser.observe({ maxElements: 150, maxText: 500, preserveRefs: !!action.ref }) : null;
+      const el = action.ref ? vista?.elements.find(e => e.ref === action.ref && !e.hidden && !e.disabled) : null;
+      if (action.ref && !el) {
+        return json(res, 409, { error: 'El control cambió en pantalla. Lee el monitor de nuevo antes de actuar.', codigo: 'pantalla_cambio' });
       }
-      const riesgo = motivoDeRiesgo(action, ['click', 'dblclick', 'press', 'fill', 'type', 'select'].includes(action.type)
-        ? await browser.observe({ maxElements: 150, maxText: 200 }) : null);
+      if (action.type === 'fill' && el?.type === 'password' && !config.allowPasswords) {
+        return fail(res, 403, 'Atlas no escribe contraseñas; usa el control manual.');
+      }
+      const riesgo = motivoDeRiesgo(action, vista);
       if (riesgo && !confirmado) {
         return json(res, 403, { error: 'Acción pública o irreversible sin confirmar en VentasPro: ' + riesgo + '.', codigo: 'requiere_confirmacion' });
       }

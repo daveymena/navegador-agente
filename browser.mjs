@@ -995,7 +995,7 @@ export class BrowserController {
     });
   }
 
-  async observe({ maxElements, maxText } = {}) {
+  async observe({ maxElements, maxText, preserveRefs = false } = {}) {
     return this.run(async () => {
       const page = await this.prepare();
       const limitElements = clamp(maxElements, 10, 400, this.config.limits.maxElements);
@@ -1003,7 +1003,7 @@ export class BrowserController {
       const frames = page.frames();
       const main = page.mainFrame();
       const ordered = [main, ...frames.filter(frame => frame !== main)].slice(0, 8);
-      this.refFrames = new Map();
+      if (!preserveRefs) this.refFrames = new Map();
       const elements = [];
       const texts = [];
       let truncated = false;
@@ -1018,7 +1018,8 @@ export class BrowserController {
         if (elements.length >= limitElements) { truncated = true; break; }
         const remaining = limitElements - elements.length;
         try {
-          const result = await frame.evaluate(({ max, maxTextLen, prefix: refPrefix }) => {
+          const knownRefs = preserveRefs ? [...this.refFrames].filter(([, savedFrame]) => savedFrame === frame).map(([ref]) => ref) : null;
+          const result = await frame.evaluate(({ max, maxTextLen, prefix: refPrefix, knownRefs }) => {
             const SELECTOR = [
               'a[href]', 'button', 'input', 'select', 'textarea',
               '[role="button"]', '[role="link"]', '[role="tab"]', '[role="checkbox"]', '[role="radio"]',
@@ -1090,7 +1091,7 @@ export class BrowserController {
                 }
               }
             }
-            for (const root of roots) {
+            if (!knownRefs) for (const root of roots) {
               try {
                 for (const old of root.querySelectorAll('[data-agent-ref]')) old.removeAttribute('data-agent-ref');
               } catch {}
@@ -1104,10 +1105,17 @@ export class BrowserController {
                 }
               } catch {}
             }
-            const nodes = allNodes.filter(el => isFileInput(el) || visible(el)).slice(0, max);
+            const matching = allNodes.filter(el => isFileInput(el) || visible(el));
+            const known = knownRefs && new Set(knownRefs);
+            const refCounts = new Map();
+            if (known) for (const el of allNodes) {
+              const id = el.getAttribute('data-agent-ref');
+              if (known.has(id)) refCounts.set(id, (refCounts.get(id) || 0) + 1);
+            }
+            const nodes = (known ? matching.filter(el => refCounts.get(el.getAttribute('data-agent-ref')) === 1) : matching).slice(0, max);
             const described = nodes.map((el, index) => {
-              const ref = refPrefix + 'e' + index;
-              el.setAttribute('data-agent-ref', ref);
+              const ref = known ? el.getAttribute('data-agent-ref') : refPrefix + 'e' + index;
+              if (!known) el.setAttribute('data-agent-ref', ref);
               const rect = el.getBoundingClientRect();
               const tag = el.tagName.toLowerCase();
               const type = tag === 'input' ? (el.getAttribute('type') || 'text').toLowerCase() : '';
@@ -1152,10 +1160,10 @@ export class BrowserController {
               url: location.href,
               textLength: (document.body?.innerText || '').length
             };
-          }, { max: remaining, maxTextLen: limitText, prefix });
+          }, { max: remaining, maxTextLen: limitText, prefix, knownRefs });
           for (const element of result.elements) {
             elements.push({ ...element, frame: isMain ? 'f0' : 'f' + index });
-            this.refFrames.set(element.ref, frame);
+            if (!preserveRefs) this.refFrames.set(element.ref, frame);
           }
           if (result.text) texts.push(isMain ? result.text : ('--- iframe ' + frame.url() + ' ---\n' + result.text));
           if (isMain) {
