@@ -394,6 +394,82 @@ async function anuncioEnListado(page, title) {
 }
 
 async function bodyText(page) { return await page.locator('body').innerText().catch(() => ''); }
+// Keep an exact city match (Cali is not Mexicali or a borough).
+const CITY_LABEL = /^(ubicaci[oó]n|location|ciudad|city)$/i;
+export function cityKey(value) {
+  if (typeof value !== 'string') return null;
+  const key = normalize(value);
+  return key && key.length <= 100 && /^[a-z0-9][a-z0-9 .,'-]*$/.test(key) ? key : null;
+}
+function oneCity(text, city) {
+  return cityKey(text) === city;
+}
+function cityFields(page) {
+  return page.getByRole('textbox', { name: CITY_LABEL })
+    .or(page.getByRole('combobox', { name: CITY_LABEL }))
+    .or(page.getByLabel(CITY_LABEL).and(page.locator('input')))
+    .filter({ visible: true });
+}
+
+async function verifiedMarketplaceCity(page, city, allowNoField = false) {
+  if (!city) return false;
+  const fields = cityFields(page);
+  const count = await fields.count();
+  if (count > 1 || (count !== 1 && !allowNoField)) return false;
+  if (count === 1) {
+    const field = fields.first();
+    if (!await field.isEnabled() || await field.getAttribute('aria-expanded') === 'true') return false;
+    if (!oneCity(await valueOf(field), city)) return false;
+  }
+  // Entering text alone is not enough. Facebook's listing preview must also
+  // show that city as the listing's location, not in a suggestion or search filter.
+  const visible = await bodyText(page);
+  const preview = /(?:^|\n)\s*(?:vista previa(?: de la publicaci[oó]n)?|preview)\s*(?:\n|$)/i.exec(visible);
+  if (!preview) return false;
+  const body = visible.slice(preview.index + preview[0].length);
+  // The location banner is above the details and user-written description.
+  const lines = body.split(/\r?\n/).map(line => line.trim()).filter(Boolean).slice(0, 12);
+  const details = lines.findIndex(line => /^(detalles|details)$/i.test(line));
+  if (details >= 0) lines.length = details;
+  const locations = [];
+  for (let i = 0; i < lines.length; i++) {
+    const here = lines[i].trim();
+    const message = /^(?:publicad[oa]\b.+?\ben|listed\b.+?\bin)\s*(.*)$/i.exec(here);
+    if (!message) continue;
+    const value = (message[1].trim() || lines[i + 1]?.trim() || '').replace(/\.$/, '');
+    if (value) locations.push(value);
+  }
+  return locations.length === 1 && oneCity(locations[0], city);
+}
+
+// Select one explicit city from the real list; typing alone never passes verification.
+async function selectMarketplaceCity(page, city, requested, alive) {
+  if (await verifiedMarketplaceCity(page, city)) return true;
+  if (!alive()) return false;
+  const fields = cityFields(page);
+  if (await fields.count() !== 1) return false;
+  const field = fields.first();
+  if (typeof requested !== 'string' || !await field.isEditable()) return false;
+  await field.fill(requested.trim(), { timeout: 1500 });
+  const options = page.getByRole('option').filter({ visible: true });
+  await options.first().waitFor({ timeout: 2200 }).catch(() => {});
+  const exact = [];
+  for (let i = 0; i < await options.count(); i++) {
+    const opt = options.nth(i);
+    const label = ((await opt.innerText().catch(() => '')).trim().split(/\r?\n/)[0] || '').trim();
+    if (oneCity(label, city)) exact.push(opt);
+  }
+  if (exact.length !== 1 || !alive()) return false;
+  await exact[0].click({ timeout: 1800 });
+  const until = Date.now() + 1800;
+  do {
+    if (!alive()) return false;
+    if (await verifiedMarketplaceCity(page, city)) return true;
+    await new Promise(resolve => setTimeout(resolve, 150));
+  } while (Date.now() < until);
+  return false;
+}
+
 async function actionButton(page, name) {
   const loc = page.getByRole('button', { name }).filter({ visible: true });
   await loc.first().waitFor({ timeout: 1500 }).catch(() => {});
@@ -433,14 +509,21 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
   const confirmedPhotos = await verifyMarketplacePhotos(page, saved.photoCount, () => accepts(page.url()) && alive(), { waitMs: 1800 });
   if (!confirmedPhotos.ready) return out(confirmedPhotos.step, confirmedPhotos.reason + ' No pulsé Siguiente ni Publicar.');
 
+  const expectedCity = cityKey(expected.city);
+  const failCity = () => out('ubicacion', 'No pude comprobar que la ciudad seleccionada coincida exactamente con la del plan aprobado. No publiqué.');
+  const sigue = () => accepts(page.url()) && alive();
+  if (!expectedCity || !await selectMarketplaceCity(page, expectedCity, expected.city, sigue).catch(() => false)) return failCity();
+
   let clickedPublish = false;
   let after = '';
   let baseline = '';
   for (let paso = 0; paso < 4 && !clickedPublish; paso++) {
-    if (!alive()) return out('siguiente', 'Se pausó el control antes de publicar. No pulsé Publicar.');
+    if (!sigue()) return out('siguiente', 'Se pausó el control antes de publicar. No pulsé Publicar.');
     const pub = await actionButton(page, /^(publicar|publish)$/i);
     if (pub.count === 1) {
       if (!pub.enabled) return out('publicar', 'El botón Publicar está deshabilitado: Facebook pide completar algo. No lo pulsé.', { botones: await buttonNames(page) });
+      // Cuando Siguiente oculta el campo, la vista previa aún tiene que confirmar la ciudad.
+      if (!await verifiedMarketplaceCity(page, expectedCity, paso > 0).catch(() => false) || !sigue()) return failCity();
       // Anotar ANTES de pulsar: si algo falla después, jamás se repite.
       baseline = await bodyText(page);
       try { ledger.set(key, { estado: 'intentando', at: now() }); }
@@ -453,6 +536,7 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
     const next = await actionButton(page, /^(siguiente|next)$/i);
     if (next.count !== 1) return out('siguiente', 'No encontré un único botón Siguiente ni Publicar. No pulsé nada más.', { botones: await buttonNames(page) });
     if (!next.enabled) return out('siguiente', 'Siguiente está deshabilitado: falta completar algo en la ficha. No lo pulsé.', { botones: await buttonNames(page) });
+    if (!await verifiedMarketplaceCity(page, expectedCity, paso > 0).catch(() => false) || !sigue()) return failCity();
     await next.loc.click({ timeout: 4000 });
     await new Promise(r => setTimeout(r, 1500));
   }
