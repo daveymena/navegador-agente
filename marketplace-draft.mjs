@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 const normalize = v => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase().replace(/\s+/g, ' ');
 const memory = new WeakMap();
 const MARKETPLACE = 'https://www.facebook.com/marketplace/create/item';
@@ -129,7 +131,7 @@ const L = {
 };
 
 // Estado no admite equivalencias: "Usado - Como nuevo" nunca vale por "Nuevo".
-async function selectCondition(page, condition, info) {
+async function selectCondition(page, condition, info, readOnly = false) {
   const expected = normalize(condition);
   const combos = page.getByRole('combobox', { name: /^(estado|condici[oó]n|condition)(?:\s|:|$)/i });
   const inspect = async () => {
@@ -169,6 +171,7 @@ async function selectCondition(page, condition, info) {
   };
   const before = await inspect();
   if (before.kind === 'match') return true;
+  if (readOnly) return false;
   if (before.kind !== 'empty') { info.issue = before.kind; return false; }
   const combo = before.combo;
   if (await combo.evaluate(el => el instanceof HTMLSelectElement)) {
@@ -226,8 +229,110 @@ export async function verifyMarketplacePhotos(page, count, stillHere, { waitMs =
     (last === null ? '.' : ' (contador visible: ' + last + ').') + ' No repetí la carga.');
 }
 
+
+// Prueba de la ficha abierta: no abre pestañas, no pulsa y no envía archivos.
+const resumeData = (draft, owner) => JSON.stringify([owner, draft.productId, draft.title, draft.price,
+  draft.description, draft.category, draft.condition, draft.photosSource]);
+function validResumeDraft(draft) {
+  return Number.isSafeInteger(draft?.productId) && draft.productId > 0
+    && typeof draft.title === 'string' && draft.title.length > 0 && draft.title.length <= 180
+    && Number.isSafeInteger(draft.price) && draft.price > 0
+    && typeof draft.description === 'string' && draft.description.length > 0 && draft.description.length <= 4500
+    && typeof draft.condition === 'string' && draft.condition.length > 0 && draft.condition.length <= 80
+    && Array.isArray(draft.category) && draft.category.length > 0 && draft.category.length <= 4
+    && draft.category.every(s => typeof s === 'string' && s.length > 0 && s.length <= 100)
+    && typeof draft.photosSource === 'string' && /^[0-9a-f]{64}$/.test(draft.photosSource);
+}
+
+async function fotosVisibles(page) {
+  // El contador por sí solo no distingue reemplazar una foto por otra.
+  return page.evaluate(() => {
+    const visibles = [...document.querySelectorAll('img[src],img[srcset],[style*="background-image"]')];
+    const urls = visibles.flatMap(el => {
+      const r = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      if (r.width < 24 || r.height < 24 || !el.getClientRects().length || style.visibility !== 'visible') return [];
+      const source = el instanceof HTMLImageElement
+        ? (el.complete && el.naturalWidth ? el.currentSrc || el.src : '')
+        : style.backgroundImage;
+      return source && source !== 'none' ? [source] : [];
+    });
+    return { epoch: performance.timeOrigin, urls: [...new Set(urls)] };
+  });
+}
+async function fotoYDocumento(page, expected, anteriores) {
+  const gallery = await fotosVisibles(page);
+  if (!anteriores || !gallery.epoch || anteriores.epoch !== gallery.epoch || gallery.urls.length > 150) return null;
+  // Deben aparecer recursos nuevos tras la carga: avatares u otras imágenes
+  // que ya estaban dibujadas no prueban la identidad de los adjuntos.
+  const nuevas = gallery.urls.filter(url => !anteriores.urls.includes(url));
+  if (nuevas.length < expected) return null;
+  return createHash('sha256').update(JSON.stringify({ epoch: gallery.epoch, nuevas })).digest('hex');
+}
+
+async function firmaVerificada(page, draft, count, category, anteriores) {
+  const title = await textField(page, L.title);
+  const price = await textField(page, L.price);
+  const description = await textField(page, L.description);
+  const combo = await unique(page.getByRole('combobox', { name: L.category }));
+  const currentCategory = combo && normalize(await combo.evaluate(el => el instanceof HTMLSelectElement
+    ? el.selectedOptions[0]?.label ?? '' : ('value' in el && el.value) || el.textContent || ''));
+  if (!(title && price && description) || currentCategory !== category || !await selectCondition(page, draft.condition, {}, true)
+    || await valueOf(title) !== draft.title || (await valueOf(price)).replace(/[^0-9]/g, '') !== String(draft.price)
+    || await valueOf(description) !== draft.description) return null;
+  const body = await page.locator('body').innerText({ timeout: TIME });
+  if (PHOTO_UPLOAD_ERROR.test(body) || renderedPhotoCount(body) !== count) return null;
+  return fotoYDocumento(page, count, anteriores);
+}
+
+async function esFormularioVacio(page) {
+  const title = await textField(page, L.title);
+  const price = await textField(page, L.price);
+  if (!title || !price || normalize(await valueOf(title)) || normalize(await valueOf(price))) return false;
+  const descriptions = page.getByRole('textbox', { name: L.description }).filter({ visible: true });
+  const n = await descriptions.count();
+  if (n > 1 || (n === 1 && normalize(await valueOf(descriptions.first())))) return false;
+  const choices = page.getByRole('combobox', { name: /^(categoría|categoria|category|estado|condition)(?:$|\s|:)/i }).filter({ visible: true });
+  const picked = await choices.evaluateAll(els => els.map(el => el instanceof HTMLSelectElement
+    ? el.selectedOptions[0]?.label || '' : ('value' in el && el.value) || el.textContent || ''));
+  if (!picked.every(v => !normalize(v) || /^(?:selecciona|select|elige|(?:category|categoria|condition|estado)$)/.test(normalize(v)))) return false;
+  const body = await page.locator('body').innerText({ timeout: TIME });
+  return !PHOTO_UPLOAD_ERROR.test(body) && renderedPhotoCount(body) === 0;
+}
+
+export async function inspectMarketplaceDraft(page, draft, count, {
+  accepts = isMarketplaceForm, alive = () => true, owner,
+} = {}) {
+  const revisaRuta = () => page && !page.isClosed() && accepts(page.url()) && alive();
+  if (!validResumeDraft(draft) || !Number.isSafeInteger(count) || count < 1 || count > 8
+    || !Number.isSafeInteger(owner) || owner < 1) return { state: 'blocked' };
+  if (!page || !accepts(page.url())) return { state: 'miss' };
+  if (!revisaRuta()) return { state: 'blocked' };
+  const saved = memory.get(page);
+  if (!saved || !saved.resume) {
+    // Un formulario de identidad desconocida no es permiso para descargar ni
+    // tocar fotos. Solo una ficha visible y vacía permite preparación nueva.
+    if (!saved && await esFormularioVacio(page).catch(() => false) && revisaRuta()) return { state: 'miss' };
+    return { state: 'blocked' };
+  }
+  if (saved.resume.key !== resumeData(draft, owner)) return { state: 'blocked' };
+  // Un fallo anterior a las fotos todavía puede completar la misma ficha por
+  // el controlador normal. Un envío de archivos incierto nunca se repite.
+  if (!saved.photoAttempt) return { state: 'miss' };
+  if (!saved.ready || saved.photoCount !== count || !saved.resume.proof) return { state: 'blocked' };
+  const current = await firmaVerificada(page, draft, count, saved.resume.category, saved.resume.anteriores).catch(() => null);
+  if (!current || current !== saved.resume.proof || !revisaRuta()) return { state: 'blocked' };
+  return { state: 'ready', files: count, categoria: saved.resume.category };
+}
+
+async function guardarContinuidad(page, saved, draft, catInfo) {
+  if (!saved.resume) return;
+  saved.resume.category = normalize(catInfo.chosen || draft.category.at(-1));
+  saved.resume.proof = await firmaVerificada(page, draft, saved.photoCount, saved.resume.category, saved.resume.anteriores).catch(() => null);
+}
+
 // Si el campo de fotos no es un único <input type=file> accesible, se abre el selector con el botón «Añadir fotos».
-async function uploadViaChooser(page, files, saved, routeStillValid, catInfo) {
+async function uploadViaChooser(page, files, saved, routeStillValid, catInfo, draft) {
   const step = 'fotos';
   const fail = reason => failure(step, reason);
   const button = await unique(page.getByRole('button', { name: /^(añadir fotos|agregar fotos|add photos)/i }));
@@ -246,18 +351,19 @@ async function uploadViaChooser(page, files, saved, routeStillValid, catInfo) {
   if (!result.ready) return result;
   saved.ready = true;
   saved.photoCount = files.length;
+  await guardarContinuidad(page, saved, draft, catInfo);
   return { ready: true, published: false, step: 'revision', files: files.length, url: page.url(), ...(catInfo.chosen ? { categoria: catInfo.chosen } : {}), ...(catInfo.fuzzy ? { categoriaAjustada: catInfo.fuzzy } : {}) };
 }
 
 // Prepara solo un formulario abierto. No existe una operación de envío en este controlador.
-export async function prepareMarketplaceDraft(page, draft, files, { accepts = isMarketplaceForm, alive = () => true } = {}) {
+export async function prepareMarketplaceDraft(page, draft, files, { accepts = isMarketplaceForm, alive = () => true, owner } = {}) {
   const routeStillValid = () => accepts(page.url()) && alive();
   if (!routeStillValid()) return failure('formulario', 'Abre el formulario de Marketplace en esta sesión y deja el control a Atlas.');
   if (!draft || !Number.isSafeInteger(draft.productId) || draft.productId < 1
     || !draft.title || !Number.isSafeInteger(draft.price) || draft.price < 1 || !draft.description
     || !Array.isArray(draft.category) || !draft.category.length || !draft.condition
     || !Array.isArray(files) || !files.length) return failure('datos', 'Faltan datos o fotos de la ficha.');
-  const identity = JSON.stringify([draft.productId, draft.title, draft.price, draft.description, draft.category, draft.condition, files.map(f => f.hash)]);
+  const identity = JSON.stringify([draft.productId, draft.title, draft.price, draft.description, draft.category, draft.condition, files.map(f => f.hash), owner ?? null, draft.photosSource ?? null]);
   let saved = memory.get(page);
   if (saved?.identity !== identity && saved) return failure('formulario', 'Ya hay otra ficha en esta pestaña. Abre un formulario nuevo para no sobrescribirla.');
   const firstTitle = await textField(page, L.title);
@@ -265,6 +371,9 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
   if (!saved && normalize(await valueOf(firstTitle))) return failure('formulario', 'La ficha ya tiene datos y no está vinculada a este pedido.');
   if (!saved) {
     saved = { identity, photoAttempt: false, productId: draft.productId, title: draft.title, price: draft.price, ready: false };
+    if (Number.isSafeInteger(owner) && owner > 0 && validResumeDraft(draft)) {
+      saved.resume = { key: resumeData(draft, owner), draft, owner };
+    }
     memory.set(page, saved);
   }
   saved.ready = false;
@@ -307,6 +416,7 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
       if (!confirmed.ready) return confirmed;
       saved.ready = true;
       saved.photoCount = files.length;
+      await guardarContinuidad(page, saved, draft, catInfo);
       return { ready: true, published: false, step: 'revision', files: files.length, url: page.url(), ...(catInfo.chosen ? { categoria: catInfo.chosen } : {}), ...(catInfo.fuzzy ? { categoriaAjustada: catInfo.fuzzy } : {}) };
     };
     if (saved.photoAttempt) return await finish();
@@ -314,9 +424,10 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
     if (PHOTO_UPLOAD_ERROR.test(currentText) || (renderedPhotoCount(currentText) ?? 0) > 0) {
       return failure(step, 'El formulario ya tiene fotos o un error pendiente. No añadí ni reemplacé archivos.');
     }
+    if (saved.resume) saved.resume.anteriores = await fotosVisibles(page).catch(() => null);
     const photos = page.locator('input[type=file]:visible:enabled');
     const nInputs = await photos.count();
-    if (nInputs !== 1) return await uploadViaChooser(page, files, saved, routeStillValid, catInfo);
+    if (nInputs !== 1) return await uploadViaChooser(page, files, saved, routeStillValid, catInfo, draft);
     const reported = () => photos.evaluate(e => [...(e.files || [])].map(f => [f.name,f.size]));
     const expected = files.map(f => [f.name,f.buffer.length]);
     const matches = values => JSON.stringify(values) === JSON.stringify(expected);
@@ -506,6 +617,13 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
   const titleNow = await textField(page, L.title);
   if (titleNow && await valueOf(titleNow) !== expected.title) return out('ficha', 'El título del formulario ya no es el aprobado. No pulsé nada.');
 
+  // Si la ficha recibió una evidencia completa, también se exige al reutilizarla
+  // con una aprobación posterior; el contador solo no detecta un reemplazo.
+  if (saved.resume?.proof) {
+    const current = await firmaVerificada(page, saved.resume.draft, saved.photoCount, saved.resume.category, saved.resume.anteriores).catch(() => null);
+    if (current !== saved.resume.proof || !accepts(page.url()) || !alive()) return out('ficha',
+      'La ficha o sus fotos cambiaron después de verificarlas. No pulsé Siguiente ni Publicar.');
+  }
   const confirmedPhotos = await verifyMarketplacePhotos(page, saved.photoCount, () => accepts(page.url()) && alive(), { waitMs: 1800 });
   if (!confirmedPhotos.ready) return out(confirmedPhotos.step, confirmedPhotos.reason + ' No pulsé Siguiente ni Publicar.');
 
