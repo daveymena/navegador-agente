@@ -16,6 +16,7 @@ import { demoFields, demoValues, demoControls, demoEvidence, validatePlan } from
 import { prepareMarketplaceDraft, publishMarketplaceDraft, openMarketplaceForm, isMarketplaceForm, MARKETPLACE } from './marketplace-draft.mjs';
 import { crearVerificadorVentas, ventasOrigins, VENTAS_SESSION_MS } from './ventaspro-bridge.mjs';
 import { accionDesdeComando, motivoDeRiesgo, REGLA_SIN_CONFIRMAR } from './atlas-control.mjs';
+import { publishSocialPost, abrirInicioDeSesion, validarPedidoSocial, detectarSesiones, origenDePruebaSocial, urlDeAcceso, REDES_ACCESO } from './social-publish.mjs';
 
 const config = loadConfig();
 const ventasSecret = config.ventasProEmbed ? process.env.VENTASPRO_BRIDGE_SECRET : undefined;
@@ -25,6 +26,9 @@ let ventasActionRunning = false;
 const ventasNavigationOrigins = new Set([
   'https://facebook.com', 'https://www.facebook.com', 'https://m.facebook.com',
   'https://business.facebook.com', 'https://adsmanager.facebook.com',
+  'https://www.instagram.com', 'https://instagram.com',
+  'https://www.tiktok.com', 'https://tiktok.com',
+  'https://web.telegram.org', 'https://t.me', 'https://telegram.me',
   ...ventasOrigins,
   ...String(process.env.VENTASPRO_ATLAS_ORIGINS || '').split(',').map(s => s.trim()).filter(s => /^https:\/\/(?:[a-z0-9-]+\.)+[a-z]{2,}$/i.test(s)
     // Solo para pruebas locales: un origen http de red privada, si la instalación lo permite.
@@ -33,6 +37,7 @@ const ventasNavigationOrigins = new Set([
 // Negocio dueño de este navegador (un perfil persistente = un negocio).
 const ventasTenantId = Number(process.env.VENTASPRO_PANEL_TENANT_ID);
 const marketplaceLedger = createMarketplaceLedger(path.join(config.dataDir, 'marketplace-publicaciones.json'));
+const socialLedger = createMarketplaceLedger(path.join(config.dataDir, 'social-publicaciones.json'));
 function grantDelNegocio(grant) {
   return grant && (!Number.isSafeInteger(ventasTenantId) || ventasTenantId < 1 || grant.sub === ventasTenantId) ? grant : null;
 }
@@ -83,17 +88,15 @@ async function ventasBridge(req, res, pathname) {
       if (!img) return fail(res, 503, 'Imagen no disponible.');
       const actual = new URL(browser.state.url);
       // La pantalla conserva sus URL originales internamente. No exportar parámetros de autenticación.
-      const challenge = ['www.facebook.com','facebook.com','m.facebook.com'].includes(actual.hostname)
-        && /^\/(?:checkpoint|two_step_verification|confirmemail)(?:[/.]|$)/i.test(actual.pathname);
       actual.search = '';
       actual.hash = '';
-      const loginPage = ['www.facebook.com','facebook.com','m.facebook.com'].includes(actual.hostname) && /^\/login(?:[/.]|$)/i.test(actual.pathname);
-      // Sesión real: la cookie c_user existe en el perfil persistente (no se exporta su valor).
-      let sesion = false;
-      try { sesion = (await browser.context?.cookies('https://www.facebook.com') || []).some(c => c.name === 'c_user' && !!c.value); } catch {}
-      const accesoFacebook = challenge ? 'verificacion_pendiente' : loginPage ? 'inicio_requerido' : sesion ? 'sesion_detectada' : 'sin_confirmar';
+      // Sesión por red: cookies del perfil y, si la pestaña está en esa red, la pantalla. No se exportan valores.
+      const sesiones = await detectarSesiones(browser);
+      const accesoFacebook = sesiones.facebook;
       return json(res, 200, { ok: true, control: estadoControl(), imagen: img.toString('base64'), url: actual.href,
-        titulo: browser.state.title || '', conectado: accesoFacebook === 'sesion_detectada', accesoFacebook, motor: 'navegador_agente' });
+        titulo: browser.state.title || '', conectado: accesoFacebook === 'sesion_detectada', accesoFacebook,
+        accesoInstagram: sesiones.instagram, accesoTikTok: sesiones.tiktok, accesoTelegram: sesiones.telegram,
+        motor: 'navegador_agente' });
     }
     if (cmd?.accion !== 'entrada') return fail(res, 400, 'Acción no admitida.');
     if (state.mode !== 'manual' || ventasActionRunning) return fail(res, 409, 'Toma el control manual primero; espera si hay un paso en curso.');
@@ -188,6 +191,56 @@ async function ventasBridge(req, res, pathname) {
       syncBrowserState();
       await captureFrame();
       return json(res, 200, { ok: result.published === true, result });
+    } finally { ventasActionRunning = false; queueMicrotask(worker); }
+  }
+  if (pathname === '/api/ventaspro/social-publish' && !req.headers.origin) {
+    const input = await readBody(req, 32_768);
+    const grant = grantDelNegocio(verificarVentas(input?.ticket, 'social-publish'));
+    if (!grant) return fail(res, 401, 'Acceso de Atlas no disponible.');
+    const prueba = origenDePruebaSocial();
+    const pedido = validarPedidoSocial(grant.command, { allowHttpOrigin: prueba });
+    if (!pedido.ok) return fail(res, 400, pedido.error);
+    if (ventasActionRunning || state.mode !== 'agent' || state.activeTaskId) {
+      return json(res, 409, { error: 'El navegador está en control manual o ejecutando otra tarea.', codigo: 'ocupado' });
+    }
+    ventasActionRunning = true;
+    const close = () => { disconnected = true; };
+    let disconnected = false;
+    res.once('close', close);
+    try {
+      await startBrowser();
+      const result = await browser.run(async () => publishSocialPost(await browser.prepare(), pedido.command, {
+        ledger: socialLedger, sub: grant.sub, allowHttpOrigin: prueba,
+        alive: () => !disconnected && state.mode === 'agent',
+        targetFor: network => prueba ? prueba + '/' + network : null,
+      }));
+      syncBrowserState();
+      await captureFrame();
+      return json(res, 200, { result });
+    } finally { ventasActionRunning = false; res.off('close', close); queueMicrotask(worker); }
+  }
+  if (pathname === '/api/ventaspro/open-login' && !req.headers.origin) {
+    // Solo abre la pantalla de acceso. No escribe contraseñas ni pulsa Entrar: el dueño lo hace en el monitor.
+    const input = await readBody(req, 8192);
+    const grant = grantDelNegocio(verificarVentas(input?.ticket, 'open-login'));
+    if (!grant) return fail(res, 401, 'Acceso de Atlas no disponible.');
+    const firmada = String(grant.command?.network || '');
+    const dicha = input.network == null || input.network === '' ? firmada : String(input.network);
+    if (!REDES_ACCESO.includes(firmada) || dicha !== firmada) return fail(res, 400, 'Red no admitida.');
+    if (ventasActionRunning || state.activeTaskId) {
+      return json(res, 409, { error: 'El navegador está ejecutando otra tarea.', codigo: 'ocupado' });
+    }
+    ventasActionRunning = true;
+    try {
+      await startBrowser();
+      const prueba = origenDePruebaSocial();
+      const result = await browser.run(async () => abrirInicioDeSesion(await browser.prepare(), firmada, {
+        target: prueba ? urlDeAcceso(firmada, prueba) : null,
+        alive: () => !state.activeTaskId,
+      }));
+      syncBrowserState();
+      await captureFrame();
+      return json(res, 200, result);
     } finally { ventasActionRunning = false; queueMicrotask(worker); }
   }
   if (pathname !== '/api/ventaspro/control' || req.headers.origin) return fail(res, 404, 'Ruta desconocida.');
