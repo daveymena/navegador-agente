@@ -238,6 +238,7 @@ async function uploadViaChooser(page, files, saved, routeStillValid, catInfo) {
     button.click({ timeout: TIME }),
   ]);
   if (!routeStillValid() || await fc.element().ownerFrame() !== page.mainFrame()) return fail('El formulario cambió antes de seleccionar las fotos.');
+  if (await fc.element().evaluate(el => (el.files?.length ?? 0) > 0)) return fail('El selector de fotos ya tiene archivos. No los reemplacé.');
   if (!fc.isMultiple() && files.length !== 1) return fail('El selector no acepta todas las fotos juntas.');
   await fc.setFiles(files.map(({ name, mimeType, buffer }) => ({ name, mimeType, buffer })), { timeout: TIME * 3 });
   if (!routeStillValid()) return fail('La página cambió o se pausó el control.');
@@ -315,8 +316,7 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
     }
     const photos = page.locator('input[type=file]:visible:enabled');
     const nInputs = await photos.count();
-    if (nInputs === 0) return await uploadViaChooser(page, files, saved, routeStillValid, catInfo);
-    if (nInputs !== 1) return failure(step, 'Hay varios campos de fotos visibles. No elegí uno al azar.');
+    if (nInputs !== 1) return await uploadViaChooser(page, files, saved, routeStillValid, catInfo);
     const reported = () => photos.evaluate(e => [...(e.files || [])].map(f => [f.name,f.size]));
     const expected = files.map(f => [f.name,f.buffer.length]);
     const matches = values => JSON.stringify(values) === JSON.stringify(expected);
