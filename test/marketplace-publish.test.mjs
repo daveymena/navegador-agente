@@ -119,3 +119,14 @@ test('si no puede reservar el intento, no pulsa Publicar', { skip }, async () =>
     assert.equal((await clicks(t.page)).pub, 0);
   } finally { await t.close(); }
 });
+
+test('si desaparecen las fotos tras la preparación no avanza ni publica', { skip }, async () => {
+  const t = await setup('ok'); const ledger = memLedger();
+  try {
+    await t.page.locator('#cnt').evaluate(el => { el.textContent = 'Fotos · 0/10 Puedes añadir un máximo de 10 fotos'; });
+    const r = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, ledger, waitMs: 1000 });
+    assert.equal(r.step, 'fotos_no_verificadas');
+    assert.deepEqual(await clicks(t.page), { sig: 0, pub: 0 });
+    assert.equal(ledger.get('turno-abc123:429'), null);
+  } finally { await t.close(); }
+});

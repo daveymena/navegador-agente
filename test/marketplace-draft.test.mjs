@@ -10,8 +10,8 @@ const html = `<form>
 <label>Categoría<select><option>Selecciona la categoría</option><option>Belleza</option><option>Herramientas</option></select></label>
 <label>Estado<select><option>Selecciona el estado</option><option>Nuevo</option></select></label>
 <label>Descripción<textarea></textarea></label>
-<label>Fotos<input type=file multiple></label><button>Publicar</button>
-</form><script>
+<label>Fotos<input type=file multiple></label><div id=cnt>Fotos · 0/10</div><button>Publicar</button>
+</form><script>document.querySelector("input[type=file]").addEventListener("change",e=>{document.getElementById("cnt").textContent="Fotos · "+e.target.files.length+"/10"});
 window.sends=0;window.selects=0;
 document.querySelector('form').addEventListener('submit', e=>{e.preventDefault();window.sends++;});
 document.querySelector('input[type=file]').addEventListener('change',()=>window.selects++);

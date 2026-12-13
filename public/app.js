@@ -1254,7 +1254,7 @@ byId('file-input').addEventListener('change', event => {
       error.status = response.status;
       throw error;
     }
-    toast('Archivo seleccionado en el formulario: ' + result.name, 'success', 3600);
+    toast('Archivo seleccionado: ' + result.name + '. Revisa la miniatura en el monitor.', 'success', 4800);
     event.target.value = '';
   });
 });

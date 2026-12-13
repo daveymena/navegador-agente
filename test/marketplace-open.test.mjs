@@ -8,9 +8,9 @@ const form = '<!doctype html><title>Marketplace simulado</title><form>' +
   '<label>Título<input></label><label>Precio<input type=number></label>' +
   '<label>Categoría<select><option>Selecciona la categoría</option><option>Juguetes y entretenimiento</option></select></label>' +
   '<label>Estado<select><option>Selecciona el estado</option><option>Nuevo</option></select></label>' +
-  '<label>Descripción<textarea></textarea></label><label>Fotos<input type=file multiple></label>' +
+  '<label>Descripción<textarea></textarea></label><label>Fotos<input type=file multiple></label><div id=cnt>Fotos · 0/10</div>' +
   '<button type=button id=sig onclick="window.clics++">Siguiente</button><button>Publicar</button></form>' +
-  '<script>window.clics=0;window.sends=0;document.querySelector("form").addEventListener("submit",e=>{e.preventDefault();window.sends++;});<\/script>';
+  '<script>document.querySelector("input[type=file]").addEventListener("change",e=>{document.getElementById("cnt").textContent="Fotos · "+e.target.files.length+"/10"});window.clics=0;window.sends=0;document.querySelector("form").addEventListener("submit",e=>{e.preventDefault();window.sends++;});<\/script>';
 const draft = { productId: 429, title: 'Peluche de prueba (no publicar)', price: 89000, category: ['Juguetes y entretenimiento'], condition: 'Nuevo', description: 'Ficha ficticia de prueba. No publicar.' };
 const jpg = Buffer.from('/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=', 'base64');
 const photos = [1,2,3,4].map(n => ({ name: 'foto-' + n + '.jpg', mimeType: 'image/jpeg', buffer: jpg, hash: 'h' + n }));

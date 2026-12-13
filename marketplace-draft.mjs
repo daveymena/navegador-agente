@@ -129,32 +129,53 @@ const L = {
   description: /^(descripción|descripcion|description)$/i,
 };
 
+const PHOTO_UPLOAD_ERROR = /(?:lo sentimos[^.\n]{0,80}(?:error|intentarlo)|no (?:pudimos|se pudo) (?:subir|cargar|procesar|adjuntar).{0,45}(?:foto|imagen)|error al (?:subir|cargar|procesar).{0,45}(?:foto|imagen)|(?:could not|couldn.t|unable to) (?:upload|process).{0,45}(?:photo|image))/i;
+
+function renderedPhotoCount(visible) {
+    const numbers = [...visible.matchAll(/(?:se han )?adjuntado\s+(\d+)\s+foto(?:s)?\b|(\d+)\s+photos? (?:attached|added)\b|\b(?:fotos|photos)\s*[·•:]\s*(\d+)\s*\/\s*10\b|(?:^|\n)\s*(\d+)\s*\/\s*10\s*(?:\n|$)/gim)]
+      .map(m => Number(m[1] ?? m[2] ?? m[3] ?? m[4]));
+    const distinct = [...new Set(numbers)];
+    return distinct.length === 1 ? distinct[0] : null;
+}
+
+export async function verifyMarketplacePhotos(page, count, stillHere, { waitMs = 12000 } = {}) {
+  const deadline = Date.now() + waitMs;
+  let last = null, stable = 0;
+  do {
+    if (!stillHere()) return failure('fotos', 'El formulario cambió antes de confirmar las fotos.');
+    const visible = await page.locator('body').innerText({ timeout: 1800 }).catch(() => '');
+    if (PHOTO_UPLOAD_ERROR.test(visible)) {
+      return failure('fotos_rechazadas', 'Marketplace mostró un error al procesar la carga. No volví a enviar las fotos.');
+    }
+    last = renderedPhotoCount(visible);
+    stable = last === count ? stable + 1 : 0;
+    if (stable >= 2) return { ready: true, files: count };
+    await new Promise(r => setTimeout(r, 450));
+  } while (Date.now() < deadline);
+  return failure('fotos_no_verificadas', 'Entregué los archivos al formulario, pero Marketplace no confirmó las ' + count + ' fotos' +
+    (last === null ? '.' : ' (contador visible: ' + last + ').') + ' No repetí la carga.');
+}
+
 // Si el campo de fotos no es un único <input type=file> accesible, se abre el selector con el botón «Añadir fotos».
 async function uploadViaChooser(page, files, saved, routeStillValid, catInfo) {
   const step = 'fotos';
   const fail = reason => failure(step, reason);
-  if (saved.photoAttempt) return fail('Ya hubo un intento de subir fotos. Revísalas en pantalla para no duplicarlas.');
   const button = await unique(page.getByRole('button', { name: /^(añadir fotos|agregar fotos|add photos)/i }));
   if (!button) return fail('No encontré el botón «Añadir fotos» ni un único campo de fotos.');
   saved.photoAttempt = true;
-  const chooser = page.waitForEvent('filechooser', { timeout: TIME * 2 });
-  await button.click({ timeout: TIME });
-  const fc = await chooser.catch(() => null);
-  if (!fc) return fail('Facebook no abrió el selector de fotos. No repetí la subida.');
+  const [fc] = await Promise.all([
+    page.waitForEvent('filechooser', { timeout: TIME * 2 }),
+    button.click({ timeout: TIME }),
+  ]);
+  if (!routeStillValid() || await fc.element().ownerFrame() !== page.mainFrame()) return fail('El formulario cambió antes de seleccionar las fotos.');
   if (!fc.isMultiple() && files.length !== 1) return fail('El selector no acepta todas las fotos juntas.');
   await fc.setFiles(files.map(({ name, mimeType, buffer }) => ({ name, mimeType, buffer })), { timeout: TIME * 3 });
   if (!routeStillValid()) return fail('La página cambió o se pausó el control.');
-  // Facebook cuenta las fotos adjuntas en pantalla («Se han adjuntado N fotos» / «N/10»).
-  const countOk = async () => {
-    const txt = await page.locator('body').innerText().catch(() => '');
-    const m = /(\d+)\s*\/\s*10\b/.exec(txt) || /adjuntado\s+(\d+)\s+foto/i.exec(txt) || /(\d+)\s+photos? (?:attached|added)/i.exec(txt);
-    return m ? Number(m[1]) : -1;
-  };
-  let n = -1;
-  for (let i = 0; i < 20 && n !== files.length; i++) { n = await countOk(); if (n !== files.length) await new Promise(r => setTimeout(r, 500)); }
-  if (n !== files.length) return fail('No pude comprobar que se adjuntaran las ' + files.length + ' fotos (Facebook muestra ' + (n < 0 ? 'ningún contador' : n) + '). No repetí la subida.');
+  const result = await verifyMarketplacePhotos(page, files.length, routeStillValid);
+  if (!result.ready) return result;
   saved.ready = true;
-    return { ready: true, published: false, step: 'revision', files: files.length, url: page.url(), ...(catInfo.chosen ? { categoria: catInfo.chosen } : {}), ...(catInfo.fuzzy ? { categoriaAjustada: catInfo.fuzzy } : {}) };
+  saved.photoCount = files.length;
+  return { ready: true, published: false, step: 'revision', files: files.length, url: page.url(), ...(catInfo.chosen ? { categoria: catInfo.chosen } : {}), ...(catInfo.fuzzy ? { categoriaAjustada: catInfo.fuzzy } : {}) };
 }
 
 // Prepara solo un formulario abierto. No existe una operación de envío en este controlador.
@@ -175,6 +196,7 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
     saved = { identity, photoAttempt: false, productId: draft.productId, title: draft.title, price: draft.price, ready: false };
     memory.set(page, saved);
   }
+  saved.ready = false;
   let step = 'titulo';
   try {
     const catInfo = {};
@@ -206,11 +228,22 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
     }
     step = 'fotos';
     if (!routeStillValid()) return failure(step, 'La página cambió o se pausó el control.');
-    const photos = page.locator('input[type=file]:enabled');
-    const nInputs = await photos.count();
-    if (nInputs !== 1) {
-      return await uploadViaChooser(page, files, saved, routeStillValid, catInfo) ;
+    const finish = async () => {
+      const confirmed = await verifyMarketplacePhotos(page, files.length, routeStillValid);
+      if (!confirmed.ready) return confirmed;
+      saved.ready = true;
+      saved.photoCount = files.length;
+      return { ready: true, published: false, step: 'revision', files: files.length, url: page.url(), ...(catInfo.chosen ? { categoria: catInfo.chosen } : {}), ...(catInfo.fuzzy ? { categoriaAjustada: catInfo.fuzzy } : {}) };
+    };
+    if (saved.photoAttempt) return await finish();
+    const currentText = await page.locator('body').innerText({ timeout: TIME });
+    if (PHOTO_UPLOAD_ERROR.test(currentText) || (renderedPhotoCount(currentText) ?? 0) > 0) {
+      return failure(step, 'El formulario ya tiene fotos o un error pendiente. No añadí ni reemplacé archivos.');
     }
+    const photos = page.locator('input[type=file]:visible:enabled');
+    const nInputs = await photos.count();
+    if (nInputs === 0) return await uploadViaChooser(page, files, saved, routeStillValid, catInfo);
+    if (nInputs !== 1) return failure(step, 'Hay varios campos de fotos visibles. No elegí uno al azar.');
     const reported = () => photos.evaluate(e => [...(e.files || [])].map(f => [f.name,f.size]));
     const expected = files.map(f => [f.name,f.buffer.length]);
     const matches = values => JSON.stringify(values) === JSON.stringify(expected);
@@ -222,9 +255,7 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
       await photos.setInputFiles(files.map(({name,mimeType,buffer})=>({name,mimeType,buffer})), { timeout: TIME });
       if (!await verifyWait(reported, matches)) return failure(step, 'No se pudo comprobar el archivo seleccionado. No repetí la subida.');
     }
-    if (!routeStillValid()) return failure(step, 'La página cambió o se pausó el control.');
-    saved.ready = true;
-    return { ready: true, published: false, step: 'revision', files: files.length, url: page.url(), ...(catInfo.chosen ? { categoria: catInfo.chosen } : {}), ...(catInfo.fuzzy ? { categoriaAjustada: catInfo.fuzzy } : {}) };
+    return await finish();
   } catch {
     return failure(step, 'El formulario cambió o venció la espera. No se hizo ningún envío.');
   }
@@ -305,6 +336,9 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
   // Si el campo de título es visible debe seguir siendo el aprobado (en un paso posterior ya no se muestra).
   const titleNow = await textField(page, L.title);
   if (titleNow && await valueOf(titleNow) !== expected.title) return out('ficha', 'El título del formulario ya no es el aprobado. No pulsé nada.');
+
+  const confirmedPhotos = await verifyMarketplacePhotos(page, saved.photoCount, () => accepts(page.url()) && alive(), { waitMs: 1800 });
+  if (!confirmedPhotos.ready) return out(confirmedPhotos.step, confirmedPhotos.reason + ' No pulsé Siguiente ni Publicar.');
 
   let clickedPublish = false;
   let after = '';

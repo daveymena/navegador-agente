@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { isMarketplaceForm } from './marketplace-draft.mjs';
 
 const require = createRequire(import.meta.url);
 const SEARCH_URL = 'https://duckduckgo.com/?q=';
@@ -1278,9 +1279,30 @@ export class BrowserController {
       const page = await this.prepare();
       const safe = sanitizeFileName(name);
       const fields = page.locator('input[type="file"]:visible:enabled');
-      if (await fields.count() !== 1) throw new BrowserError('Necesito un único campo de archivo visible y habilitado.', 'upload_field');
-      await fields.setInputFiles({ name: safe, mimeType: mimeType || 'application/octet-stream', buffer }, { timeout: this.config.limits.actionTimeout });
-      return { ok: true, name: safe };
+      const count = await fields.count();
+      const file = { name: safe, mimeType: mimeType || 'application/octet-stream', buffer };
+      const timeout = this.config.limits.actionTimeout;
+      if (count === 1) {
+        await fields.setInputFiles(file, { timeout });
+        return { ok: true, name: safe };
+      }
+      const originalUrl = page.url();
+      if (count !== 0 || !isMarketplaceForm(originalUrl) || file.mimeType !== 'image/jpeg') {
+        throw new BrowserError('Necesito un único campo de archivo visible y habilitado.', 'upload_field');
+      }
+      const add = page.getByRole('button', { name: /^(añadir fotos|agregar fotos|add photos)(?:\b|$)/i }).filter({ visible: true });
+      if (await add.count() !== 1 || !await add.isEnabled()) {
+        throw new BrowserError('No pude identificar un único botón «Añadir fotos» en Marketplace.', 'upload_field');
+      }
+      const [chooser] = await Promise.all([
+        page.waitForEvent('filechooser', { timeout }),
+        add.click({ timeout }),
+      ]);
+      if (page.url() !== originalUrl || await chooser.element().ownerFrame() !== page.mainFrame()) {
+        throw new BrowserError('El formulario cambió antes de seleccionar el JPG.', 'upload_field');
+      }
+      await chooser.setFiles(file, { timeout });
+      return { ok: true, name: safe, selectionOnly: true };
     });
   }
 
