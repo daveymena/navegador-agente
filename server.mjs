@@ -13,7 +13,7 @@ import { compactMemory, memoryForPrompt, looksLikeFollowUp, resumePausedTask, re
 import { normalizeAction, ActionError } from './actions.mjs';
 import { demoFields, demoValues, demoControls, demoEvidence, validatePlan } from './planner-lab.mjs';
 
-import { prepareMarketplaceDraft, publishMarketplaceDraft, openMarketplaceForm, isMarketplaceForm, MARKETPLACE , cityKey } from './marketplace-draft.mjs';
+import { prepareMarketplaceDraft, inspectMarketplaceDraft, publishMarketplaceDraft, openMarketplaceForm, isMarketplaceForm, MARKETPLACE, cityKey } from './marketplace-draft.mjs';
 import { crearVerificadorVentas, ventasOrigins, VENTAS_SESSION_MS } from './ventaspro-bridge.mjs';
 import { accionDesdeComando, motivoDeRiesgo, REGLA_SIN_CONFIRMAR } from './atlas-control.mjs';
 import { publishSocialPost, abrirInicioDeSesion, validarPedidoSocial, detectarSesiones, origenDePruebaSocial, urlDeAcceso, REDES_ACCESO } from './social-publish.mjs';
@@ -119,6 +119,23 @@ async function ventasBridge(req, res, pathname) {
     } catch { return fail(res, 502, 'No se pudo confirmar el control del navegador.'); }
     finally { ventasActionRunning = false; queueMicrotask(worker); }
   }
+
+  if (pathname === '/api/ventaspro/marketplace-draft-state' && !req.headers.origin) {
+    const input = await readBody(req, 8192);
+    const grant = grantDelNegocio(verificarVentas(input?.ticket, 'marketplace-draft-state'));
+    if (!grant || !grant.command || !Number.isSafeInteger(grant.command.files)) return fail(res, 401, 'Acceso de Atlas no disponible.');
+    if (ventasActionRunning || state.mode !== 'agent' || state.activeTaskId) return fail(res, 409, 'El navegador está en control manual o ejecutando otra tarea.');
+    ventasActionRunning = true;
+    try {
+      const prueba = process.env.NODE_ENV !== 'production' && /^http:\/\/(?:127\.0\.0\.1|localhost):\d{2,5}\/[^\s]*$/.test(process.env.VENTASPRO_MARKETPLACE_TEST_URL || '')
+        ? process.env.VENTASPRO_MARKETPLACE_TEST_URL : null;
+      const accepts = prueba ? (u => u.split('?')[0] === prueba.split('?')[0]) : isMarketplaceForm;
+      const result = await browser.run(async () => inspectMarketplaceDraft(browser.page, grant.command.draft, grant.command.files, {
+        accepts, owner: grant.sub, alive: () => state.mode === 'agent' && !res.destroyed,
+      }));
+      return json(res, 200, { result });
+    } finally { ventasActionRunning = false; queueMicrotask(worker); }
+  }
   if (pathname === '/api/ventaspro/marketplace-draft' && !req.headers.origin) {
     const ticket = /^Bearer (\S+)$/.exec(req.headers.authorization || '')?.[1];
     const grant = grantDelNegocio(verificarVentas(ticket, 'marketplace-draft'));
@@ -164,7 +181,7 @@ async function ventasBridge(req, res, pathname) {
         const page = await browser.prepare();
         const opened = await openMarketplaceForm(page, { target: prueba || MARKETPLACE, accepts, alive });
         if (!opened.ok) { const { ok, ...r } = opened; return r; }
-        return prepareMarketplaceDraft(page, draft, files, { accepts, alive });
+        return prepareMarketplaceDraft(page, draft, files, { accepts, alive, owner: grant.sub });
       });
       syncBrowserState();
       await captureFrame();
