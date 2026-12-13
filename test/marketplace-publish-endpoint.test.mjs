@@ -12,12 +12,13 @@ const sign = (scope, extras = {}) => {
 };
 const form = '<!doctype html><meta charset=utf-8><title>Crear publicación</title><body><div id=cnt>Fotos · 0/10 Puedes añadir un máximo de 10 fotos</div><div id=s1>' +
   '<button type=button id=addp onclick="document.getElementById(\'f\').click()">Añadir fotos o arrastrar y soltar</button><input id=f type=file multiple style="display:none">' +
+  '<label>Ubicación<input id=ciudad value="Cali"></label><div role=listbox id=cityOptions></div>' +
   '<label>Título<input id=t></label><label>Precio<input id=p></label>' +
   '<label>Categoría<select><option>Selecciona la categoría</option><option>Juguetes y juegos</option></select></label>' +
   '<label>Estado<select><option>Selecciona el estado</option><option>Nuevo</option></select></label>' +
   '<label>Descripción<textarea id=d></textarea></label>' +
   '<button type=button id=sig style="position:fixed;left:100px;top:100px;width:120px;height:40px" onclick="document.title=\'SIG\';document.getElementById(\'s1\').hidden=true;document.getElementById(\'s2\').hidden=false">Siguiente</button></div>' +
-  '<div id=s2 hidden><button type=button onclick="setTimeout(()=>{history.pushState({},\'\',\'/marketplace/item/777\');document.body.innerHTML=\'<h1>Peluche endpoint</h1><p>Tu anuncio se publicó.</p>\'},300)">Publicar</button></div>' +
+  '<div id=s2 hidden><button type=button onclick="setTimeout(()=>{history.pushState({},\'\',\'/marketplace/item/777\');document.body.innerHTML=\'<h1>Peluche endpoint</h1><p>Tu anuncio se publicó.</p>\'},300)">Publicar</button></div><h2>Vista previa</h2><p id=ciudadPreview>Publicado hace unos segundos en Cali</p>' +
   '<script>document.getElementById("f").addEventListener("change",e=>{document.getElementById("cnt").textContent="Fotos · "+e.target.files.length+"/10 Puedes añadir un máximo de 10 fotos"})<\/script>';
 
 test('endpoint de publicación: firma obligatoria, control manual del dueño, bloqueo a Atlas y un solo intento por aprobación', async () => {
@@ -31,7 +32,7 @@ test('endpoint de publicación: firma obligatoria, control manual del dueño, bl
     const control = cmd => post('/api/ventaspro/control', { ticket: sign('control', { command: cmd }) });
     const panel = cmd => post('/api/ventaspro/native-panel', { ticket: sign('native-panel', { command: cmd }) });
     const publish = (cmd, ticketExtras = {}) => post('/api/ventaspro/marketplace-publish', { ticket: sign('marketplace-publish', { command: cmd, ...ticketExtras }) });
-    const cmd = { productId: 429, title: 'Peluche endpoint', price: 89000, aprobacion: 'turno-e2e-001' };
+    const cmd = { productId: 429, title: 'Peluche endpoint', price: 89000, city: 'Cali', aprobacion: 'turno-e2e-001' };
 
     assert.equal((await post('/api/ventaspro/marketplace-publish', { ticket: 'x' })).status, 401);
     assert.equal((await post('/api/ventaspro/marketplace-publish', { ticket: sign('control', { command: cmd }) })).status, 401); // scope equivocado
