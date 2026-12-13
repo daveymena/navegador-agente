@@ -18,6 +18,8 @@ const page1 = mode => '<!doctype html><meta charset=utf-8><title>Crear publicaci
   '<script>window.sigClicks=0;window.pubClicks=0;document.getElementById("f").addEventListener("change",e=>{document.getElementById("cnt").textContent="Se han adjuntado "+e.target.files.length+" fotos"});' +
   'function publicar(){const mode=' + JSON.stringify(mode) + ';setTimeout(()=>{' +
   ' if(mode==="ok"){history.pushState({},"","/marketplace/item/123456");document.body.innerHTML="<h1>Peluche de prueba</h1><p>Tu anuncio se publicó en Marketplace.</p>";}' +
+  ' else if(mode==="seller"){history.pushState({},"","/marketplace/you/selling");document.getElementById("res").innerHTML="<h2>Peluche de prueba</h2><p>Publicación publicada</p><article>Otro anuncio: pendiente de revisión.</article>";}' +
+  ' else if(mode==="seller-review"){history.pushState({},"","/marketplace/you/selling");document.getElementById("res").innerHTML="<article><h2>Peluche de prueba</h2><p>Publicación publicada</p><p>Esta publicación se está revisando.</p></article>";}' +
   ' else if(mode==="review"){document.body.innerHTML="<p>Tu publicación está en revisión.</p>";}' +
   ' else if(mode==="error"){document.getElementById("res").textContent="Algo salió mal. No se pudo publicar tu anuncio.";}' +
   ' },400);}' +
@@ -128,5 +130,28 @@ test('si desaparecen las fotos tras la preparación no avanza ni publica', { ski
     assert.equal(r.step, 'fotos_no_verificadas');
     assert.deepEqual(await clicks(t.page), { sig: 0, pub: 0 });
     assert.equal(ledger.get('turno-abc123:429'), null);
+  } finally { await t.close(); }
+});
+
+test('un título en Tus publicaciones nunca se anuncia como activo sin ficha individual', { skip }, async () => {
+  const t = await setup('seller'); const ledger = memLedger();
+  try {
+    const r = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, ledger, waitMs: 2000 });
+    assert.equal(r.estado, 'incierto');
+    assert.equal(r.published, false);
+    assert.deepEqual(await clicks(t.page), { sig: 1, pub: 1 });
+    assert.equal((await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, ledger })).repetido, true);
+    assert.deepEqual(await clicks(t.page), { sig: 1, pub: 1 });
+  } finally { await t.close(); }
+});
+
+test('una revisión ligada a la ficha tiene prioridad sobre un mensaje provisional de publicación', { skip }, async () => {
+  const t = await setup('seller-review');
+  try {
+    const r = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, ledger: memLedger(), waitMs: 2200 });
+    assert.equal(r.estado, 'en_revision');
+    assert.equal(r.step, 'en_revision');
+    assert.equal(r.url, '');
+    assert.deepEqual(await clicks(t.page), { sig: 1, pub: 1 });
   } finally { await t.close(); }
 });
