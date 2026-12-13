@@ -164,7 +164,6 @@ async function ventasBridge(req, res, pathname) {
       if (!formatOk) return fail(res, 400, 'El archivo no es una imagen compatible.');
       files.push({ name: image.name, mimeType: image.mimeType, buffer, hash: crypto.createHash('sha256').update(buffer).digest('hex') });
     }
-    if (!cityKey(cmd.city)) return json(res, 200, { ok: false, result: { published: false, step: 'ubicacion', reason: 'La aprobación no incluye una ciudad válida. No pulsé nada.' } });
     if (ventasActionRunning || state.mode !== 'agent' || state.activeTaskId) return fail(res, 409, 'El navegador está en control manual o ejecutando otra tarea.');
     ventasActionRunning = true;
     const close = () => { disconnected = true; };
@@ -196,6 +195,7 @@ async function ventasBridge(req, res, pathname) {
     const cmd = grant?.command;
     if (!grant || !cmd || !Number.isSafeInteger(cmd.productId) || typeof cmd.title !== 'string' || !Number.isSafeInteger(cmd.price)
       || typeof cmd.aprobacion !== 'string') return fail(res, 401, 'Acceso de Atlas no disponible.');
+    if (!cityKey(cmd.city)) return json(res, 200, { ok: false, result: { published: false, step: 'ubicacion', reason: 'La aprobación no incluye una ciudad válida. No pulsé nada.' } });
     if (ventasActionRunning || state.mode !== 'agent' || state.activeTaskId) return fail(res, 409, 'El navegador está en control manual o ejecutando otra tarea.');
     ventasActionRunning = true;
     try {
