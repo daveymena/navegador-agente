@@ -135,4 +135,33 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
   }
 }
 
+// Abre el formulario de Marketplace en la pestaña de Atlas (nunca se le pide al dueño que lo abra).
+// Solo navega; no escribe ni pulsa nada. Si Facebook pide sesión o verificación, se detiene.
+export async function openMarketplaceForm(page, { target = MARKETPLACE, accepts = isMarketplaceForm, alive = () => true, timeout = 20_000 } = {}) {
+  if (accepts(page.url())) return { ok: true, navigated: false };
+  if (!alive()) return { ok: false, ...failure('formulario', 'Se pausó el control antes de abrir el formulario.') };
+  try {
+    await page.goto(target, { waitUntil: 'domcontentloaded', timeout });
+  } catch {
+    return { ok: false, ...failure('formulario', 'No pude abrir el formulario de Marketplace. No se escribió nada.') };
+  }
+  const blocked = () => {
+    try {
+      const u = new URL(page.url());
+      return /(^|\.)facebook\.com$/i.test(u.hostname) && /^\/(?:login|checkpoint|two_step_verification|confirmemail)(?:[/.]|$)/i.test(u.pathname);
+    } catch { return false; }
+  };
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    if (!alive()) return { ok: false, ...failure('formulario', 'Se pausó el control mientras abría el formulario.') };
+    if (blocked()) return { ok: false, ...failure('sesion', 'Facebook pide iniciar sesión o una verificación. Resuélvela en el monitor y vuelve a intentarlo.') };
+    if (accepts(page.url()) && await textField(page, L.title).catch(() => null)) {
+      memory.delete(page); // formulario recién abierto: no hay ficha previa vinculada
+      return { ok: true, navigated: true };
+    }
+    await new Promise(r => setTimeout(r, 400));
+  }
+  return { ok: false, ...failure('formulario', 'El formulario de Marketplace no terminó de cargar. No se escribió nada.') };
+}
+
 export { MARKETPLACE };

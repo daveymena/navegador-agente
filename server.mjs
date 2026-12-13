@@ -12,7 +12,7 @@ import { compactMemory, memoryForPrompt, looksLikeFollowUp, resumePausedTask, re
 import { normalizeAction, ActionError } from './actions.mjs';
 import { demoFields, demoValues, demoControls, demoEvidence, validatePlan } from './planner-lab.mjs';
 
-import { prepareMarketplaceDraft } from './marketplace-draft.mjs';
+import { prepareMarketplaceDraft, openMarketplaceForm, isMarketplaceForm, MARKETPLACE } from './marketplace-draft.mjs';
 import { crearVerificadorVentas, ventasOrigins, VENTAS_SESSION_MS } from './ventaspro-bridge.mjs';
 import { accionDesdeComando, motivoDeRiesgo, REGLA_SIN_CONFIRMAR } from './atlas-control.mjs';
 
@@ -85,8 +85,13 @@ async function ventasBridge(req, res, pathname) {
         && /^\/(?:checkpoint|two_step_verification|confirmemail)(?:[/.]|$)/i.test(actual.pathname);
       actual.search = '';
       actual.hash = '';
+      const loginPage = ['www.facebook.com','facebook.com','m.facebook.com'].includes(actual.hostname) && /^\/login(?:[/.]|$)/i.test(actual.pathname);
+      // Sesión real: la cookie c_user existe en el perfil persistente (no se exporta su valor).
+      let sesion = false;
+      try { sesion = (await browser.context?.cookies('https://www.facebook.com') || []).some(c => c.name === 'c_user' && !!c.value); } catch {}
+      const accesoFacebook = challenge ? 'verificacion_pendiente' : loginPage ? 'inicio_requerido' : sesion ? 'sesion_detectada' : 'sin_confirmar';
       return json(res, 200, { ok: true, control: estadoControl(), imagen: img.toString('base64'), url: actual.href,
-        titulo: browser.state.title || '', conectado: false, accesoFacebook: challenge ? 'verificacion_pendiente' : 'sin_confirmar' });
+        titulo: browser.state.title || '', conectado: accesoFacebook === 'sesion_detectada', accesoFacebook, motor: 'navegador_agente' });
     }
     if (cmd?.accion !== 'entrada') return fail(res, 400, 'Acción no admitida.');
     if (state.mode !== 'manual' || ventasActionRunning) return fail(res, 409, 'Toma el control manual primero; espera si hay un paso en curso.');
@@ -144,9 +149,17 @@ async function ventasBridge(req, res, pathname) {
     res.once('close', close);
     try {
       await startBrowser();
-      const result = await browser.run(async () => prepareMarketplaceDraft(await browser.prepare(), draft, files, {
-        alive: () => !disconnected && state.mode === 'agent',
-      }));
+      const alive = () => !disconnected && state.mode === 'agent';
+      // Solo pruebas locales: un formulario simulado en red privada (nunca en producción).
+      const prueba = process.env.NODE_ENV !== 'production' && /^http:\/\/(?:127\.0\.0\.1|localhost):\d{2,5}\/[^\s]*$/.test(process.env.VENTASPRO_MARKETPLACE_TEST_URL || '')
+        ? process.env.VENTASPRO_MARKETPLACE_TEST_URL : null;
+      const accepts = prueba ? (u => u.split('?')[0] === prueba.split('?')[0]) : isMarketplaceForm;
+      const result = await browser.run(async () => {
+        const page = await browser.prepare();
+        const opened = await openMarketplaceForm(page, { target: prueba || MARKETPLACE, accepts, alive });
+        if (!opened.ok) { const { ok, ...r } = opened; return r; }
+        return prepareMarketplaceDraft(page, draft, files, { accepts, alive });
+      });
       syncBrowserState();
       await captureFrame();
       return json(res, 200, { ok: result.ready, result });

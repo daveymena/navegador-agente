@@ -6,7 +6,10 @@
 
 export const ACCIONES_ATLAS = new Set(['ver', 'ir', 'scroll', 'captura', 'click', 'escribir', 'tecla', 'atras', 'tarea', 'estado_tarea', 'cancelar_tarea']);
 
-export const PATRON_RIESGO = /\b(publica\w*|publish\w*|post(ear|ea|s)?|compart\w*|share|enviar|env[ií]a\w*|send|submit|pagar|paga|pay\w*|compr\w*|buy|checkout|pedido|order|confirm\w*|elimin\w*|borr\w*|delete|remove|quitar|me gusta|like|reaccion\w*|coment\w*|comment|seguir|follow|unirme|unirse|join|promocion\w*|promot\w*|boost|impuls\w*|aceptar|accept|bloquear|block|reportar|report|siguiente paso: publicar)\b/i;
+export const PATRON_RIESGO = /\b(publica\w*|publish\w*|post(ear|ea|s)?|compart\w*|share|enviar|env[ií]a\w*|send|submit|pagar|paga|pay\w*|compr\w*|buy|checkout|pedido|order|confirm\w*|elimin\w*|borr\w*|delete|remove|quitar|me gusta|like|reaccion\w*|coment\w*|comment|seguir|follow|unirme|unirse|join|promocion\w*|promot\w*|boost|impuls\w*|aceptar|accept|bloquear|block|reportar|report|siguiente paso: publicar|guardar borrador|save draft)\b/i;
+// En el formulario de Marketplace, avanzar o guardar también es un paso final.
+export const PATRON_FINAL_MARKETPLACE = /\b(siguiente|next|continuar|continue|guardar|save|borrador|draft|listo|done)\b/i;
+const esFormularioMarketplace = url => /^https:\/\/(?:www\.|m\.)?facebook\.com\/marketplace\/(?:create|edit)\b/i.test(String(url || ''));
 
 export const PATRON_BUSQUEDA = /\b(buscar|busca|search|filtrar|filter)\b/i;
 
@@ -26,6 +29,7 @@ export function motivoDeRiesgo(action, observation) {
   const tipo = String(action.type || '');
   const objetivo = textoDelObjetivo(action, observation);
   if (['click', 'dblclick'].includes(tipo) && PATRON_RIESGO.test(objetivo)) return 'clic en «' + objetivo.slice(0, 80) + '»';
+  if (['click', 'dblclick'].includes(tipo) && esFormularioMarketplace(observation?.url) && PATRON_FINAL_MARKETPLACE.test(objetivo)) return 'clic final de Marketplace «' + objetivo.slice(0, 80) + '»';
   if (tipo === 'press' && /^(enter|numpadenter)$/i.test(String(action.key || '')) && !PATRON_BUSQUEDA.test(objetivo)) return 'Enter puede enviar o publicar';
   if (['fill', 'type'].includes(tipo) && action.submit && !PATRON_BUSQUEDA.test(objetivo)) return 'enviar el formulario';
   if (tipo === 'select' && PATRON_RIESGO.test(String(action.label || action.value || ''))) return 'opción «' + String(action.label || action.value).slice(0, 60) + '»';

@@ -45,3 +45,13 @@ test('el control de Atlas exige firma del negocio y confirmación para clics fin
     assert.equal((await control(sign('control', { accion: 'estado_tarea', tareaId: '00000000-0000-0000-0000-000000000000' }))).status, 404);
   } finally { await app.stop(); }
 });
+
+test('en el formulario de Marketplace, Siguiente/Guardar borrador exigen confirmación; fuera de él, Siguiente no', async () => {
+  const { motivoDeRiesgo } = await import('../atlas-control.mjs');
+  const mp = { url: 'https://www.facebook.com/marketplace/create/item', elements: [] };
+  assert.ok(motivoDeRiesgo({ type: 'click', text: 'Siguiente' }, mp));
+  assert.ok(motivoDeRiesgo({ type: 'click', text: 'Next' }, mp));
+  assert.ok(motivoDeRiesgo({ type: 'click', text: 'Guardar borrador' }, { url: 'https://example.com/' }));
+  assert.equal(motivoDeRiesgo({ type: 'click', text: 'Siguiente' }, { url: 'https://www.facebook.com/marketplace/' }), null);
+  assert.equal(motivoDeRiesgo({ type: 'click', text: 'Título' }, mp), null);
+});
