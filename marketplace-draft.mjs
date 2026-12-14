@@ -482,11 +482,28 @@ export async function openMarketplaceForm(page, { target = MARKETPLACE, accepts 
 const PUBLISH_OK = /(tu (anuncio|publicaci[oó]n|art[ií]culo) (se )?(ha )?(public[oó]|est[aá] publicad[oa]|ya est[aá] (activ[oa]|publicad[oa]))|se ha publicado|your listing (is|was) (published|live)|listing is live|listing was published|publicaci[oó]n (publicada|creada))/i;
 const PUBLISH_PENDING = /(en revisi[oó]n|pendiente de revisi[oó]n|revisaremos|se est[aá] publicando|est[aá] siendo revisad|pending review|being reviewed|under review|we.re reviewing|is being published)/i;
 const PUBLISH_ERROR = /(no se pudo publicar|no pudimos publicar|algo sali[oó] mal|ha ocurrido un error|se produjo un error|error al publicar|couldn.t (publish|post)|something went wrong|could not (publish|post)|no cumple|infring|violates|no puedes publicar|no se puede publicar)/i;
-const ITEM_URL = /^\/marketplace\/item\/\d+\/?$/i;
+export function marketplaceItemIdentity(address) {
+  try {
+    const u = new URL(address);
+    const result = /^\/marketplace\/item\/(\d+)\/?$/i.exec(u.pathname);
+    if (u.origin !== 'https://www.facebook.com' || u.username || u.password || !result) return null;
+    return { url: u.origin + '/marketplace/item/' + result[1] + '/', listingId: result[1] };
+  } catch { return null; }
+}
 const SELLER_LIST_URL = /^\/marketplace\/(?:you\/selling|selling|profile|you\/listings)(?:\/|$)/i;
 const NEW_REVIEW = /(?:esta publicación se está revisando|esta publicación está en revisión|tu anuncio está en revisión|this listing is being reviewed)/i;
 const ITEM_PUBLISHED_TIME = /(?:^|\n)\s*(?:publicad[oa] (?:hace|el|ayer|hoy)|listed (?:about|on|yesterday|today|\d))/i;
 
+export async function inspectMarketplaceListingDetail(page, title) {
+  // Exclude recommendation cards/sidebars and require one matching visible main heading.
+  const candidates = await page.locator('main h1,[role="main"] h1,main [role="heading"][aria-level="1"],[role="main"] [role="heading"][aria-level="1"]')
+    .filter({ visible: true }).evaluateAll(headings => headings.map(heading => ({
+      title: heading.innerText,
+      context: heading.closest('main,[role="main"]')?.innerText || '',
+    }))).catch(() => []);
+  const exact = candidates.filter(x => normalize(x.title) === normalize(title));
+  return exact.length === 1 ? exact[0].context || null : null;
+}
 async function anuncioEnListado(page, title) {
   const wanted = normalize(title);
   // A title and a badge elsewhere in the seller list don't identify one item.
@@ -498,10 +515,9 @@ async function anuncioEnListado(page, title) {
   if (matching.length !== 1) return null;
   const card = matching[0];
   const links = [...new Set(card.urls.flatMap(link => {
-    try { const u = new URL(link); return u.origin === 'https://www.facebook.com' && ITEM_URL.test(u.pathname) ? [u.origin + u.pathname] : []; }
-    catch { return []; }
+    const item = marketplaceItemIdentity(link); return item ? [item.url] : [];
   }))];
-  return { text: card.text, url: links.length === 1 ? links[0] : null };
+  return { text: card.text, item: links.length === 1 ? marketplaceItemIdentity(links[0]) : null };
 }
 
 async function bodyText(page) { return await page.locator('body').innerText().catch(() => ''); }
@@ -605,7 +621,7 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
   catch { return out('registro_no_disponible', 'No puedo comprobar publicaciones anteriores. No pulsé Publicar.'); }
   if (previo) {
     return { ...base, ready: false, step: 'ya_intentado', repetido: true, published: previo.estado === 'publicada' || previo.estado === 'en_revision',
-      estado: previo.estado, url: previo.url, evidencia: previo.evidencia,
+      estado: previo.estado, url: previo.url, listingId: previo.listingId, evidencia: previo.evidencia,
       reason: 'Esta aprobación ya se usó (' + previo.estado + '). No volví a pulsar Publicar.' };
   }
   const saved = memory.get(page);
@@ -669,11 +685,13 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
   };
   while (Date.now() < deadline) {
     await new Promise(r => setTimeout(r, 700));
-    let pathname = '', urlNow = '';
-    try { const u = new URL(page.url()); pathname = u.pathname; urlNow = u.origin + u.pathname; } catch {}
+    let pathname = '';
+    const address = page.url();
+    try { const u = new URL(address); if (u.origin === 'https://www.facebook.com') pathname = u.pathname; } catch {}
     after = await bodyText(page);
-    const hasTitle = after.split('\n').some(line => normalize(line) === normalize(expected.title));
-    const isListing = ITEM_URL.test(pathname) && hasTitle;
+    const identity = marketplaceItemIdentity(address);
+    const detail = identity ? await inspectMarketplaceListingDetail(page, expected.title) : null;
+    const isListing = Boolean(identity && detail);
     const sellerList = SELLER_LIST_URL.test(pathname);
     const card = sellerList ? await anuncioEnListado(page, expected.title) : null;
     const errNow = PUBLISH_ERROR.exec(after);
@@ -683,24 +701,28 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
     // require that the review notice actually belong to this card.
     const pending = sellerList
       ? (card?.text ? NEW_REVIEW.exec(card.text) || PUBLISH_PENDING.exec(card.text) : null)
-      : NEW_REVIEW.exec(after) || PUBLISH_PENDING.exec(after);
+      : detail ? NEW_REVIEW.exec(detail) || PUBLISH_PENDING.exec(detail) : NEW_REVIEW.exec(after) || PUBLISH_PENDING.exec(after);
     if (pending && (sellerList || isListing || !PUBLISH_PENDING.test(baseline))) {
       estado = 'en_revision'; evidencia = pending[0];
-      const url = card?.url || (isListing ? urlNow : '');
-      guardarResultado({ estado, url, evidencia, at: now() });
-      return { ready: true, published: true, estado, url, evidencia, step: 'en_revision' };
+      const item = card?.item || (isListing ? identity : null);
+      if (item) {
+        guardarResultado({ estado, ...item, evidencia, at: now() });
+        return { ready: true, published: true, estado, ...item, evidencia, step: 'en_revision' };
+      }
+      estado = 'incierto';
+      continue;
     }
     // The seller list, a title match, or an unrelated "published" message isn't
     // enough. Wait for an individual item with evidence that it was published.
-    const checked = isListing && (PUBLISH_OK.exec(after)?.[0] || ITEM_PUBLISHED_TIME.exec(after)?.[0]?.trim());
+    const checked = isListing && (PUBLISH_OK.exec(detail)?.[0] || ITEM_PUBLISHED_TIME.exec(detail)?.[0]?.trim());
     if (checked) {
       estado = 'publicada'; evidencia = checked;
-      guardarResultado({ estado, url: urlNow, evidencia, at: now() });
-      return { ready: true, published: true, estado, url: urlNow, evidencia, step: 'publicado' };
+      guardarResultado({ estado, ...identity, evidencia, at: now() });
+      return { ready: true, published: true, estado, ...identity, evidencia, step: 'publicado' };
     }
   }
   if (estado === 'incierto' && errorVisto) { estado = 'error'; evidencia = errorVisto; }
-  let url = ''; try { const u = new URL(page.url()); url = u.origin + u.pathname; } catch {}
+  const url = '';
   guardarResultado({ estado, url, evidencia, at: now() });
   if (estado === 'error') return { ready: false, published: false, estado, url, evidencia, step: 'error_facebook', reason: 'Facebook mostró un error al publicar («' + evidencia + '»). No reintenté para evitar duplicados.' };
   return { ready: false, published: false, estado: 'incierto', url, step: 'incierto',
