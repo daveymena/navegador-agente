@@ -93,6 +93,10 @@ test("retoma el combo parcial con categoría hecha sin volver a escribir ni adju
     assert.deepEqual((await flags(page)).slice(0,2), [0,0]);
     assert.equal((await inspectMarketplaceDraft(page, combo, 2, params)).state, "partial");
     assert.equal((await inspectMarketplaceDraft(page, { ...combo, price: 120000 }, 2, params)).reason, "ficha_distinta");
+    await page.locator("#t").clear();
+    assert.equal((await inspectMarketplaceDraft(page, combo, 2, params)).reason, "ficha_distinta");
+    assert.equal((await prepareMarketplaceDraft(page, combo, fotos, { ...params, resumeOnly: true })).ready, false);
+    await page.locator("#t").fill(combo.title);
     await page.locator("#attached").evaluate(el => el.textContent="Se han adjuntado 1 foto");
     assert.equal((await inspectMarketplaceDraft(page, combo, 2, params)).reason, "fotos_sin_confirmar");
     assert.equal((await prepareMarketplaceDraft(page, combo, fotos, { ...params, resumeOnly: true })).ready, false);
@@ -138,5 +142,21 @@ test("si la carga anterior queda incierta o el documento cambia no se vuelve a a
     assert.equal((await inspectMarketplaceDraft(replaced, draft, 2, opts)).reason,"documento_distinto");
     assert.equal((await prepareMarketplaceDraft(replaced, draft, fotos, {...opts,resumeOnly:true})).ready,false);
     assert.deepEqual(await flags(replaced),[0,0,0]);
+  } finally { await browser.close(); }
+});
+
+test("un selector de Estado ya abierto se usa solo si identifica su menú propio", async () => {
+  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH, args: ["--no-sandbox"] });
+  try {
+    const page = await browser.newPage();
+    const custom = '<button id="s" role="combobox" aria-label="Estado" aria-controls="opciones-estado" aria-expanded="true">Estado</button>' +
+      '<div id="opciones-estado" role="listbox"><button role="option" onclick="document.getElementById(\'s\').setAttribute(\'aria-expanded\',\'false\');document.getElementById(\'s\').textContent=\'Nuevo\';this.parentElement.hidden=true">Nuevo</button></div>';
+    const html = _html.replace(/<label>Estado<select.*?<\/select><\/label>/, custom);
+    await page.setContent(html.replace(' aria-controls="opciones-estado"', ''));
+    assert.equal((await prepareMarketplaceDraft(page, draft, fotos, params)).step, "estado");
+    assert.deepEqual((await flags(page)).slice(0,2), [0,0]);
+    await page.locator("#s").evaluate(el => el.setAttribute("aria-controls","opciones-estado"));
+    assert.equal((await prepareMarketplaceDraft(page, draft, fotos, { ...params, resumeOnly:true })).ready, true);
+    assert.deepEqual((await flags(page)).slice(0,2), [1,0]);
   } finally { await browser.close(); }
 });

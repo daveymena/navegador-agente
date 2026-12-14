@@ -331,6 +331,12 @@ export async function inspectMarketplaceDraft(page, draft, count, {
     const body = await page.locator('body').innerText({ timeout: TIME }).catch(() => '');
     if (!epoch || saved.resume.epoch !== epoch || !revisaRuta()) return { state: 'blocked', reason: 'documento_distinto' };
     if (PHOTO_UPLOAD_ERROR.test(body) || renderedPhotoCount(body) !== 0) return { state: 'blocked', reason: 'fotos_sin_confirmar' };
+    const title = await textField(page, L.title).catch(() => null);
+    const price = await textField(page, L.price).catch(() => null);
+    const t = title && await valueOf(title).catch(() => null);
+    const p = price && await valueOf(price).then(v => v.replace(/[^0-9]/g, '')).catch(() => null);
+    if (t !== draft.title || p === null || (p !== '' && p !== String(draft.price)) || !revisaRuta()
+      || epoch !== await page.evaluate(() => performance.timeOrigin).catch(() => null)) return { state: 'blocked', reason: 'ficha_distinta' };
     return { state: 'partial' };
   }
   if (!saved.ready || saved.photoCount !== count || !saved.resume.proof) return { state: 'blocked', reason: 'fotos_sin_confirmar' };
