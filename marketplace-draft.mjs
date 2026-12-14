@@ -151,7 +151,8 @@ async function selectCondition(page, condition, info, readOnly = false) {
     }
     if (!combo || !await combo.isEnabled()) return { kind: 'unclear' };
     const raw = await combo.evaluate(el => {
-      if (el.getAttribute('aria-busy') === 'true' || el.getAttribute('aria-expanded') === 'true') return null;
+      if (el.getAttribute('aria-busy') === 'true') return null;
+      if (el.getAttribute('aria-expanded') === 'true') return { expanded: true };
       if (el instanceof HTMLSelectElement) return [el.selectedOptions[0]?.label ?? ''];
       // Read the collapsed control only, not the body, option list, or listing preview.
       const rendered = node => {
@@ -165,6 +166,11 @@ async function selectCondition(page, condition, info, readOnly = false) {
       return [el.getAttribute('aria-valuetext'), 'value' in el ? el.value : '', text];
     }, undefined, { timeout: TIME });
     if (!raw) return { kind: 'unclear', combo };
+    // Solo acepta que el menú ya abierto pertenece a este control si declara
+    // su vínculo; no interactúa con un menú ambiguo de una categoría anterior.
+    if (!Array.isArray(raw)) {
+      return (await combo.getAttribute('aria-controls') || '').trim() ? { kind: 'expanded', combo } : { kind: 'unclear', combo };
+    }
     const values = [...new Set(raw.map(x => normalize(x).replace(/^(estado|condicion|condition)(?:\s*:\s*|\s+|$)/, ''))
       .filter(x => x && !/^(?:selecciona|seleccionar|select|elige|choose)(?:$| (?:un |una |el |la |a |the )?(?:estado|condicion|condition))$/.test(x)))];
     return { kind: values.length === 0 ? 'empty' : values.length === 1 && values[0] === expected ? 'match' : 'other', combo };
@@ -172,7 +178,7 @@ async function selectCondition(page, condition, info, readOnly = false) {
   const before = await inspect();
   if (before.kind === 'match') return true;
   if (readOnly) return false;
-  if (before.kind !== 'empty') { info.issue = before.kind; return false; }
+  if (!['empty', 'expanded'].includes(before.kind)) { info.issue = before.kind; return false; }
   const combo = before.combo;
   if (await combo.evaluate(el => el instanceof HTMLSelectElement)) {
     const labels = await combo.locator('option').evaluateAll((options) =>
@@ -181,8 +187,10 @@ async function selectCondition(page, condition, info, readOnly = false) {
     if (matches.length !== 1) { info.issue = 'option'; return false; }
     await combo.selectOption({ label: matches[0] }, { timeout: TIME });
   } else {
-    await combo.click({ timeout: TIME });
-    if (await combo.getAttribute('aria-expanded') === 'false') await combo.press('ArrowDown', { timeout: TIME });
+    if (before.kind !== 'expanded') {
+      await combo.click({ timeout: TIME });
+      if (await combo.getAttribute('aria-expanded') === 'false') await combo.press('ArrowDown', { timeout: TIME });
+    }
     const controls = (await combo.getAttribute('aria-controls') || '').trim();
     const menu = controls && /^[\w:.-]+$/.test(controls)
       ? await unique(page.locator('[id=' + JSON.stringify(controls) + ']').filter({ visible: true }))
@@ -313,15 +321,21 @@ export async function inspectMarketplaceDraft(page, draft, count, {
     // Un formulario de identidad desconocida no es permiso para descargar ni
     // tocar fotos. Solo una ficha visible y vacía permite preparación nueva.
     if (!saved && await esFormularioVacio(page).catch(() => false) && revisaRuta()) return { state: 'miss' };
-    return { state: 'blocked' };
+    return { state: 'blocked', reason: 'ficha_sin_vinculo' };
   }
-  if (saved.resume.key !== resumeData(draft, owner)) return { state: 'blocked' };
+  if (saved.resume.key !== resumeData(draft, owner)) return { state: 'blocked', reason: 'ficha_distinta' };
   // Un fallo anterior a las fotos todavía puede completar la misma ficha por
   // el controlador normal. Un envío de archivos incierto nunca se repite.
-  if (!saved.photoAttempt) return { state: 'miss' };
-  if (!saved.ready || saved.photoCount !== count || !saved.resume.proof) return { state: 'blocked' };
+  if (!saved.photoAttempt) {
+    const epoch = await page.evaluate(() => performance.timeOrigin).catch(() => null);
+    const body = await page.locator('body').innerText({ timeout: TIME }).catch(() => '');
+    if (!epoch || saved.resume.epoch !== epoch || !revisaRuta()) return { state: 'blocked', reason: 'documento_distinto' };
+    if (PHOTO_UPLOAD_ERROR.test(body) || renderedPhotoCount(body) !== 0) return { state: 'blocked', reason: 'fotos_sin_confirmar' };
+    return { state: 'partial' };
+  }
+  if (!saved.ready || saved.photoCount !== count || !saved.resume.proof) return { state: 'blocked', reason: 'fotos_sin_confirmar' };
   const current = await firmaVerificada(page, draft, count, saved.resume.category, saved.resume.anteriores).catch(() => null);
-  if (!current || current !== saved.resume.proof || !revisaRuta()) return { state: 'blocked' };
+  if (!current || current !== saved.resume.proof || !revisaRuta()) return { state: 'blocked', reason: 'fotos_sin_confirmar' };
   return { state: 'ready', files: count, categoria: saved.resume.category };
 }
 
@@ -356,13 +370,18 @@ async function uploadViaChooser(page, files, saved, routeStillValid, catInfo, dr
 }
 
 // Prepara solo un formulario abierto. No existe una operación de envío en este controlador.
-export async function prepareMarketplaceDraft(page, draft, files, { accepts = isMarketplaceForm, alive = () => true, owner } = {}) {
+export async function prepareMarketplaceDraft(page, draft, files, { accepts = isMarketplaceForm, alive = () => true, owner, resumeOnly = false } = {}) {
   const routeStillValid = () => accepts(page.url()) && alive();
   if (!routeStillValid()) return failure('formulario', 'Abre el formulario de Marketplace en esta sesión y deja el control a Atlas.');
   if (!draft || !Number.isSafeInteger(draft.productId) || draft.productId < 1
     || !draft.title || !Number.isSafeInteger(draft.price) || draft.price < 1 || !draft.description
     || !Array.isArray(draft.category) || !draft.category.length || !draft.condition
     || !Array.isArray(files) || !files.length) return failure('datos', 'Faltan datos o fotos de la ficha.');
+  if (resumeOnly) {
+    const resume = await inspectMarketplaceDraft(page, draft, files.length, { accepts, alive, owner });
+    if (resume.state === 'ready') return { ready: true, published: false, step: 'revision', files: resume.files, categoria: resume.categoria };
+    if (resume.state !== 'partial') return failure('reanudar_formulario', 'La ficha parcial ya no se puede vincular al mismo formulario vacío de fotos. No abrí otra ni envié archivos.');
+  }
   const identity = JSON.stringify([draft.productId, draft.title, draft.price, draft.description, draft.category, draft.condition, files.map(f => f.hash), owner ?? null, draft.photosSource ?? null]);
   let saved = memory.get(page);
   if (saved?.identity !== identity && saved) return failure('formulario', 'Ya hay otra ficha en esta pestaña. Abre un formulario nuevo para no sobrescribirla.');
@@ -372,11 +391,23 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
   if (!saved) {
     saved = { identity, photoAttempt: false, productId: draft.productId, title: draft.title, price: draft.price, ready: false };
     if (Number.isSafeInteger(owner) && owner > 0 && validResumeDraft(draft)) {
-      saved.resume = { key: resumeData(draft, owner), draft, owner };
+      saved.resume = { key: resumeData(draft, owner), draft, owner, epoch: await page.evaluate(() => performance.timeOrigin) };
     }
     memory.set(page, saved);
   }
+  if (saved.resume && saved.resume.epoch !== await page.evaluate(() => performance.timeOrigin)) {
+    return failure('reanudar_formulario', 'El documento se recargó o cambió. No modifiqué la ficha ni subí fotos.');
+  }
+  // Un segundo intento directo tampoco puede volver a tocar campos de una ficha
+  // con envío previo: únicamente inspecciona el resultado ya verificable.
+  if (saved.photoAttempt) {
+    const previous = await inspectMarketplaceDraft(page, draft, files.length, { accepts, alive, owner });
+    if (previous.state === 'ready') return { ready: true, published: false, step: 'revision', files: previous.files, categoria: previous.categoria };
+    return failure('fotos_no_verificadas', 'Ya hubo un intento de carga que no se puede verificar. No repetí los campos ni la carga.');
+  }
   saved.ready = false;
+  const mismoDocumento = async () => routeStillValid() && (!saved.resume ||
+    saved.resume.epoch === await page.evaluate(() => performance.timeOrigin).catch(() => null)) && routeStillValid();
   let step = 'titulo';
   try {
     const catInfo = {}, conditionInfo = {};
@@ -396,7 +427,7 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
     ];
     for (const [key, operation] of operations) {
       step = key;
-      if (!routeStillValid()) return failure(step, 'La página cambió o se pausó el control.');
+      if (!await mismoDocumento()) return failure(step, 'La página cambió o se pausó el control.');
       if (!await operation()) {
         const f = failure(step, 'No pude verificar un único valor. Conservé la ficha para revisar.');
         if (key === 'estado') f.reason = conditionInfo.issue === 'option'
@@ -410,7 +441,7 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
       }
     }
     step = 'fotos';
-    if (!routeStillValid()) return failure(step, 'La página cambió o se pausó el control.');
+    if (!await mismoDocumento()) return failure(step, 'La página cambió o se pausó el control.');
     const finish = async () => {
       const confirmed = await verifyMarketplacePhotos(page, files.length, routeStillValid);
       if (!confirmed.ready) return confirmed;
@@ -419,9 +450,8 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
       await guardarContinuidad(page, saved, draft, catInfo);
       return { ready: true, published: false, step: 'revision', files: files.length, url: page.url(), ...(catInfo.chosen ? { categoria: catInfo.chosen } : {}), ...(catInfo.fuzzy ? { categoriaAjustada: catInfo.fuzzy } : {}) };
     };
-    if (saved.photoAttempt) return await finish();
     const currentText = await page.locator('body').innerText({ timeout: TIME });
-    if (PHOTO_UPLOAD_ERROR.test(currentText) || (renderedPhotoCount(currentText) ?? 0) > 0) {
+    if (PHOTO_UPLOAD_ERROR.test(currentText) || (resumeOnly ? renderedPhotoCount(currentText) !== 0 : (renderedPhotoCount(currentText) ?? 0) > 0)) {
       return failure(step, 'El formulario ya tiene fotos o un error pendiente. No añadí ni reemplacé archivos.');
     }
     if (saved.resume) saved.resume.anteriores = await fotosVisibles(page).catch(() => null);
@@ -432,6 +462,7 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
     const expected = files.map(f => [f.name,f.buffer.length]);
     const matches = values => JSON.stringify(values) === JSON.stringify(expected);
     const current = await reported();
+    if (!await mismoDocumento()) return failure(step, 'El formulario cambió antes de adjuntar archivos.');
     if (!matches(current)) {
       if (current.length || saved.photoAttempt) return failure(step, 'Ya había fotos o un intento pendiente. Revísalas en pantalla para no duplicarlas.');
       if (await photos.getAttribute('multiple') === null && files.length !== 1) return failure(step, 'El control no acepta todas las fotos juntas.');
