@@ -102,15 +102,54 @@ async function pickOption(page, wanted, alive, exactOnly = false) {
   return { ok: true, chosen: hit.name, fuzzy: hit.fuzzy };
 }
 
-async function selectExact(page, label, path, info = {}, alive = () => true, exactOnly = false) {
-  let combo = await unique(page.getByRole('combobox', { name: label }));
+
+const CATEGORY_LABEL = /^(categor[ií]a|category)(?:$|\s|:)/i;
+const CATEGORY_ONLY_LABEL = /^(categor[ií]a|category)\s*:?$/i;
+const categoryPrompt = /^(?:|(?:selecciona|seleccionar|select|elige|choose)(?: (?:una |la |a |the )?(?:categoria|category))?)$/;
+const categoryValue = v => normalize(v).replace(/^(categoria|category)(?:\s*:\s*|\s+|$)/, '').trim();
+
+async function findCategory(page) {
+  const named = page.getByRole('combobox', { name: CATEGORY_LABEL }).filter({ visible: true });
+  const visibleCount = await named.count();
+  if (visibleCount === 1) return named.first();
+  if (visibleCount > 1) return null;
+  // On some Facebook builds the floating "Categoría" is the first line of
+  // the control, not an accessible name. Do not search unrelated page text.
+  const combos = page.getByRole('combobox').filter({ visible: true });
+  const labels = await combos.evaluateAll(nodes => nodes.map(node =>
+    (node.innerText || '').split('\n').map(line => line.trim()).find(Boolean) || ''));
+  const ids = labels.flatMap((name, i) => CATEGORY_ONLY_LABEL.test(name) ? [i] : []);
+  return ids.length === 1 ? combos.nth(ids[0]) : null;
+}
+
+async function selectedCategory(combo) {
+  if (!combo) return null;
+  const raw = await combo.evaluate(el => {
+    if (el.getAttribute('aria-busy') === 'true' || el.getAttribute('aria-expanded') === 'true') return null;
+    if (el instanceof HTMLSelectElement) return [el.selectedOptions[0]?.label || ''];
+    const rendered = node => {
+      if (node.nodeType === Node.TEXT_NODE) return node.textContent || '';
+      if (!(node instanceof HTMLElement) || node.matches('[hidden],[aria-hidden=true],[role=listbox],[role=menu],[role=option],[role=menuitem]')) return '';
+      const css = getComputedStyle(node);
+      if (css.display === 'none' || css.visibility !== 'visible') return '';
+      return [...node.childNodes].map(rendered).filter(text => text.trim()).join(' ');
+    };
+    const label = el.getAttribute('aria-label') || '';
+    return [el.getAttribute('aria-valuetext'), 'value' in el ? el.value : '', rendered(el),
+      /^(categor[ií]a|category)(?:\s|:|$)/i.test(label) ? label : ''];
+  }, undefined, { timeout: TIME });
+  if (!raw) return null;
+  const values = [...new Set(raw.map(categoryValue).filter(v => !categoryPrompt.test(v)))];
+  return values.length > 1 ? null : values[0] || '';
+}
+
+async function selectExact(page, path, info = {}, alive = () => true, exactOnly = false) {
+  const combo = await findCategory(page);
   if (!combo) return false;
-  const current = async () => normalize(await combo.evaluate(el => {
-    if (el instanceof HTMLSelectElement) return el.selectedOptions[0]?.label ?? '';
-    return ('value' in el && el.value) || el.textContent || '';
-  }));
+  const current = async () => selectedCategory(await findCategory(page));
   const final = normalize(path.at(-1));
-  const selected = await current();
+  const selected = await selectedCategory(combo);
+  if (selected === null && await combo.getAttribute('aria-expanded') !== 'true') return false;
   if (selected === final) return true;
   // Reintento tras un ajuste: la categoría ya elegida es la única opción equivalente a la pedida.
   if (!exactOnly && selected && !/^(category|condition|categoria|estado|selecciona.*|select.*|elige.*)$/.test(selected) && resolveOption(path.at(-1), [selected])?.fuzzy) { info.chosen = selected; return true; }
@@ -154,15 +193,13 @@ async function selectExact(page, label, path, info = {}, alive = () => true, exa
       await new Promise(r => setTimeout(r, 400));
     }
   }
-  combo = await unique(page.getByRole('combobox', { name: label }));
   const expectedFinal = info.chosen ? normalize(info.chosen) : final;
-  return !!combo && await verifyWait(current, actual => actual === expectedFinal);
+  return verifyWait(current, actual => actual === expectedFinal);
 }
 
 const L = {
   title: /^(título|titulo|title)$/i,
   price: /^(precio|price)$/i,
-  category: /^(categoría|categoria|category)$/i,
   description: /^(descripción|descripcion|description)$/i,
 };
 
@@ -312,9 +349,7 @@ async function firmaVerificada(page, draft, count, category, anteriores) {
   const title = await textField(page, L.title);
   const price = await textField(page, L.price);
   const description = await textField(page, L.description);
-  const combo = await unique(page.getByRole('combobox', { name: L.category }));
-  const currentCategory = combo && normalize(await combo.evaluate(el => el instanceof HTMLSelectElement
-    ? el.selectedOptions[0]?.label ?? '' : ('value' in el && el.value) || el.textContent || ''));
+  const currentCategory = await selectedCategory(await findCategory(page));
   if (!(title && price && description) || currentCategory !== category || !await selectCondition(page, draft.condition, {}, true)
     || await valueOf(title) !== draft.title || (await valueOf(price)).replace(/[^0-9]/g, '') !== String(draft.price)
     || await valueOf(description) !== draft.description) return null;
@@ -330,6 +365,8 @@ async function esFormularioVacio(page) {
   const descriptions = page.getByRole('textbox', { name: L.description }).filter({ visible: true });
   const n = await descriptions.count();
   if (n > 1 || (n === 1 && normalize(await valueOf(descriptions.first())))) return false;
+  const category = await findCategory(page);
+  if (category && await selectedCategory(category) !== '') return false;
   const choices = page.getByRole('combobox', { name: /^(categoría|categoria|category|estado|condition)(?:$|\s|:)/i }).filter({ visible: true });
   const picked = await choices.evaluateAll(els => els.map(el => el instanceof HTMLSelectElement
     ? el.selectedOptions[0]?.label || '' : ('value' in el && el.value) || el.textContent || ''));
@@ -442,11 +479,11 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
       ['titulo', () => writeField(page, L.title, draft.title)],
       ['precio', () => writeField(page, L.price, String(draft.price), (a,b) => a.replace(/[^0-9]/g, '') === b)],
       ['categoria', async () => {
-        if (await selectExact(page, L.category, draft.category, catInfo, routeStillValid, !!draft.categoryFallbacks?.length)) return true;
+        if (await selectExact(page, draft.category, catInfo, routeStillValid, !!draft.categoryFallbacks?.length)) return true;
         if (!routeStillValid() || !catInfo.available) return false;
         const observed = new Set(catInfo.available.map(normalize));
         const alternate = draft.categoryFallbacks?.find(name => observed.has(normalize(name)));
-        if (!alternate || !await selectExact(page, L.category, [alternate], {}, routeStillValid, true)) return false;
+        if (!alternate || !await selectExact(page, [alternate], {}, routeStillValid, true)) return false;
         catInfo.chosen = normalize(alternate);
         catInfo.fuzzy = { pedido: draft.category.join(' > '), elegido: alternate };
         return true;
