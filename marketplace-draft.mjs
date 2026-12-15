@@ -300,13 +300,26 @@ async function esFormularioVacio(page) {
   return !PHOTO_UPLOAD_ERROR.test(body) && renderedPhotoCount(body) === 0;
 }
 
+// A category interruption precedes the file chooser. Only resume a draft
+// tied to this browser document, with the exact fields and a verified empty photo area.
+async function verificaFichaParcial(page, saved, draft) {
+  if (!saved.resume.epoch || await page.evaluate(() => performance.timeOrigin) !== saved.resume.epoch) return false;
+  const title = await textField(page, L.title);
+  const price = await textField(page, L.price);
+  if (!title || !price || await valueOf(title) !== draft.title
+    || (await valueOf(price)).replace(/[^0-9]/g, '') !== String(draft.price)) return false;
+  const body = await page.locator('body').innerText({ timeout: TIME });
+  if (PHOTO_UPLOAD_ERROR.test(body) || renderedPhotoCount(body) !== 0) return false;
+  return page.locator('input[type=file]').evaluateAll(els => els.every(el => !el.files?.length));
+}
+
 export async function inspectMarketplaceDraft(page, draft, count, {
   accepts = isMarketplaceForm, alive = () => true, owner,
 } = {}) {
   const revisaRuta = () => page && !page.isClosed() && accepts(page.url()) && alive();
   if (!validResumeDraft(draft) || !Number.isSafeInteger(count) || count < 1 || count > 8
     || !Number.isSafeInteger(owner) || owner < 1) return { state: 'blocked' };
-  if (!page || !accepts(page.url())) return { state: 'miss' };
+  if (!page || page.isClosed() || !accepts(page.url())) return { state: 'miss' };
   if (!revisaRuta()) return { state: 'blocked' };
   const saved = memory.get(page);
   if (!saved || !saved.resume) {
@@ -318,7 +331,10 @@ export async function inspectMarketplaceDraft(page, draft, count, {
   if (saved.resume.key !== resumeData(draft, owner)) return { state: 'blocked' };
   // Un fallo anterior a las fotos todavía puede completar la misma ficha por
   // el controlador normal. Un envío de archivos incierto nunca se repite.
-  if (!saved.photoAttempt) return { state: 'miss' };
+  if (!saved.photoAttempt) {
+    const same = await verificaFichaParcial(page, saved, draft).catch(() => false);
+    return same && revisaRuta() ? { state: 'partial' } : { state: 'blocked' };
+  }
   if (!saved.ready || saved.photoCount !== count || !saved.resume.proof) return { state: 'blocked' };
   const current = await firmaVerificada(page, draft, count, saved.resume.category, saved.resume.anteriores).catch(() => null);
   if (!current || current !== saved.resume.proof || !revisaRuta()) return { state: 'blocked' };
@@ -356,7 +372,7 @@ async function uploadViaChooser(page, files, saved, routeStillValid, catInfo, dr
 }
 
 // Prepara solo un formulario abierto. No existe una operación de envío en este controlador.
-export async function prepareMarketplaceDraft(page, draft, files, { accepts = isMarketplaceForm, alive = () => true, owner } = {}) {
+export async function prepareMarketplaceDraft(page, draft, files, { accepts = isMarketplaceForm, alive = () => true, owner, resumeOnly = false } = {}) {
   const routeStillValid = () => accepts(page.url()) && alive();
   if (!routeStillValid()) return failure('formulario', 'Abre el formulario de Marketplace en esta sesión y deja el control a Atlas.');
   if (!draft || !Number.isSafeInteger(draft.productId) || draft.productId < 1
@@ -365,6 +381,10 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
     || !Array.isArray(files) || !files.length) return failure('datos', 'Faltan datos o fotos de la ficha.');
   const identity = JSON.stringify([draft.productId, draft.title, draft.price, draft.description, draft.category, draft.condition, files.map(f => f.hash), owner ?? null, draft.photosSource ?? null]);
   let saved = memory.get(page);
+  if (resumeOnly) {
+    const state = await inspectMarketplaceDraft(page, draft, files.length, { accepts, alive, owner });
+    if (state.state !== 'partial') return failure('reanudar_formulario', 'La ficha parcial cambió o ya no está verificable. No abrí otra ni cargué fotos.');
+  }
   if (saved?.identity !== identity && saved) return failure('formulario', 'Ya hay otra ficha en esta pestaña. Abre un formulario nuevo para no sobrescribirla.');
   const firstTitle = await textField(page, L.title);
   if (!firstTitle || !routeStillValid()) return failure('titulo', 'No encontré un único campo de título.');
@@ -372,7 +392,7 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
   if (!saved) {
     saved = { identity, photoAttempt: false, productId: draft.productId, title: draft.title, price: draft.price, ready: false };
     if (Number.isSafeInteger(owner) && owner > 0 && validResumeDraft(draft)) {
-      saved.resume = { key: resumeData(draft, owner), draft, owner };
+      saved.resume = { key: resumeData(draft, owner), draft, owner, epoch: await page.evaluate(() => performance.timeOrigin) };
     }
     memory.set(page, saved);
   }
