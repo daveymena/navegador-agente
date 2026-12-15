@@ -73,3 +73,36 @@ test('Marketplace: pestaña distinta, precio editado, contador incierto o docume
     assert.equal(await other.evaluate(() => window.uploads),0);
   } finally { await browser.close(); }
 });
+
+test('Marketplace: detecta una categoría que carga tarde y completa la ficha sin una segunda orden', {skip}, async () => {
+  const browser = await chromium.launch({executablePath:process.env.PLAYWRIGHT_EXECUTABLE_PATH,args:['--no-sandbox']});
+  try {
+    const page = await browser.newPage(); await page.setContent(form);
+    await page.locator('#cat').evaluate(el => {
+      const combo = document.createElement('button');
+      combo.setAttribute('role','combobox');
+      combo.setAttribute('aria-label','Categoría');
+      combo.setAttribute('aria-expanded','false');
+      combo.textContent='Selecciona la categoría';
+      window.categoryClicks=0;
+      combo.onclick=()=>{
+        window.categoryClicks++;
+        combo.setAttribute('aria-expanded','true');
+        setTimeout(()=>{
+          const option=document.createElement('button');
+          option.textContent='Electrodomésticos';
+          option.onclick=()=>{
+            combo.textContent=option.textContent;
+            combo.setAttribute('aria-expanded','false');
+            option.remove();
+          };
+          document.body.append(option);
+        },2800);
+      };
+      el.replaceWith(combo);
+    });
+    const result = await prepare(page);
+    assert.equal(result.ready,true,JSON.stringify(result));
+    assert.deepEqual(await page.evaluate(() => [window.categoryClicks,window.uploads,window.publishes]),[1,1,0]);
+  } finally { await browser.close(); }
+});
