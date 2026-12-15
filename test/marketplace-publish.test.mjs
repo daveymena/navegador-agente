@@ -152,7 +152,8 @@ test('una revisión ligada a la ficha tiene prioridad sobre un mensaje provision
     const r = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, fixtureOrigin: new URL(t.page.url()).origin, ledger: memLedger(), waitMs: 2200 });
     assert.equal(r.estado, 'en_revision');
     assert.equal(r.step, 'en_revision');
-    assert.equal(r.url, '');
+    assert.match(r.url, /\/marketplace\/item\/123456\/$/);
+    assert.equal(r.listingId, '123456');
     assert.deepEqual(await clicks(t.page), { sig: 1, pub: 1 });
   } finally { await t.close(); }
 });
