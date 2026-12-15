@@ -205,6 +205,7 @@ async function ventasBridge(req, res, pathname) {
       const accepts = prueba ? (u => u.split('?')[0] === prueba.split('?')[0]) : isMarketplaceForm;
       const result = await browser.run(async () => publishMarketplaceDraft(await browser.prepare(), cmd, {
         accepts, alive: () => state.mode === 'agent', ledger: marketplaceLedger,
+        fixtureOrigin: prueba ? new URL(prueba).origin : undefined,
       }));
       syncBrowserState();
       await captureFrame();
