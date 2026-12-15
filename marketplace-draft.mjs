@@ -71,19 +71,38 @@ export function resolveOption(wanted, names) {
   if (!scored.length || (scored[1] && scored[1].score === scored[0].score)) return null;
   return { name: scored[0].n, fuzzy: true };
 }
-async function pickOption(page, name, wanted) {
-  const { loc, items } = await visibleOptions(page);
+// Wait briefly for the requested option to render, re-reading rather than
+// re-clicking the dropdown. Stop immediately if this task loses the form.
+async function esperarCategoria(read, ready, alive) {
+  const until = Date.now() + TIME;
+  let value;
+  while (alive()) {
+    value = await read();
+    if (ready(value) || Date.now() >= until) return value;
+    await new Promise(r => setTimeout(r, 150));
+  }
+  return null;
+}
+async function pickOption(page, wanted, alive, exactOnly = false) {
+  const menu = await esperarCategoria(() => visibleOptions(page),
+    ({ items }) => items.some(i => i.name === normalize(wanted)), alive);
+  if (!menu || !alive()) return { ok: false };
+  const { loc, items } = menu;
   const names = [...new Set(items.map(i => i.name))];
-  const hit = resolveOption(wanted, names);
+  const hit = exactOnly ? (names.includes(normalize(wanted)) ? { name: normalize(wanted), fuzzy: false } : null)
+    : resolveOption(wanted, names);
   if (!hit) return { ok: false, available: names.slice(0, 40) };
   const matches = items.filter(i => i.name === hit.name);
   const chosen = matches.length === 1 ? matches[0] : null;
-  if (!chosen) return { ok: false, available: names.slice(0, 40) };
-  await loc.nth(chosen.index).click({ timeout: TIME });
+  if (!chosen) return { ok: false }; // Ambiguous: do not use a fallback.
+  const option = loc.nth(chosen.index);
+  const stillChosen = await option.evaluate(e => (e.innerText || e.textContent || '').trim(), undefined, { timeout: TIME });
+  if (!alive() || cleanName(stillChosen) !== chosen.name) return { ok: false };
+  await option.click({ timeout: TIME });
   return { ok: true, chosen: hit.name, fuzzy: hit.fuzzy };
 }
 
-async function selectExact(page, label, path, info = {}) {
+async function selectExact(page, label, path, info = {}, alive = () => true, exactOnly = false) {
   let combo = await unique(page.getByRole('combobox', { name: label }));
   if (!combo) return false;
   const current = async () => normalize(await combo.evaluate(el => {
@@ -94,26 +113,43 @@ async function selectExact(page, label, path, info = {}) {
   const selected = await current();
   if (selected === final) return true;
   // Reintento tras un ajuste: la categoría ya elegida es la única opción equivalente a la pedida.
-  if (selected && !/^(category|condition|categoria|estado|selecciona.*|select.*|elige.*)$/.test(selected) && resolveOption(path.at(-1), [selected])?.fuzzy) { info.chosen = selected; return true; }
-  if (selected && !/^(category|condition|categoria|estado|selecciona.*|select.*|elige.*)$/.test(selected)) return false;
+  if (!exactOnly && selected && !/^(category|condition|categoria|estado|selecciona.*|select.*|elige.*)$/.test(selected) && resolveOption(path.at(-1), [selected])?.fuzzy) { info.chosen = selected; return true; }
+  if (selected && !/^(category|condition|categoria|estado|selecciona.*|select.*|elige.*)$/.test(selected)) {
+    if (path.slice(0, -1).some(part => normalize(part) === selected)) info.available = [selected];
+    return false;
+  }
   if (await combo.evaluate(el => el instanceof HTMLSelectElement)) {
-    if (path.length !== 1) return false;
-    const matches = await combo.locator('option').evaluateAll((options, expected) =>
-      options.filter(o => !o.disabled && o.label.trim() === expected).map(o => o.value), path[0]);
-    if (matches.length !== 1) return false;
+    const observed = () => combo.locator('option').evaluateAll(els => els.filter(o => !o.disabled).map(o => o.label.trim()));
+    const readOptions = () => combo.locator('option').evaluateAll((options, path) =>
+      options.filter(o => !o.disabled && o.label.trim() === path.at(-1)
+        && (path.length === 1 || (path.length === 2 && o.closest('optgroup')?.label.trim() === path[0])))
+        .map(o => o.value), path);
+    const matches = await esperarCategoria(readOptions, values => values.length > 0, alive);
+    if (!alive()) return false;
+    if (matches?.length === 0) info.available = await observed();
+    if (matches?.length !== 1) return false;
     await combo.selectOption({ value: matches[0] }, { timeout: TIME });
   } else {
-    await combo.click({ timeout: TIME });
+    if (!alive()) return false;
+    if (await combo.getAttribute('aria-expanded') !== 'true') await combo.click({ timeout: TIME });
     if (await combo.getAttribute('aria-expanded') === 'false') await combo.press('ArrowDown', { timeout: TIME });
     for (const name of path) {
       const box = await unique(page.getByRole('listbox'));
       const option = box ? await unique(box.getByRole('option', { name, exact: true })) : null;
-      if (option && await option.isEnabled()) { await option.click({ timeout: TIME }); continue; }
-      // Facebook: categorías como botones de un menú desplegable.
-      await new Promise(r => setTimeout(r, 300));
-      const picked = await pickOption(page, name, name);
-      if (!picked.ok) { info.available = picked.available; return false; }
+      if (!alive()) return false;
+      if (option && await option.isEnabled()) {
+        await option.click({ timeout: TIME });
+        (info.visited ||= []).push(name);
+        continue;
+      }
+      // Facebook también muestra categorías como botones que aparecen con demora.
+      const picked = await pickOption(page, name, alive, exactOnly);
+      if (!picked.ok) {
+        if (picked.available) info.available = [...(info.visited || []), ...picked.available];
+        return false;
+      }
       if (picked.fuzzy) info.fuzzy = { pedido: name, elegido: picked.chosen };
+      else (info.visited ||= []).push(name);
       info.chosen = picked.chosen;
       await new Promise(r => setTimeout(r, 400));
     }
@@ -232,7 +268,7 @@ export async function verifyMarketplacePhotos(page, count, stillHere, { waitMs =
 
 // Prueba de la ficha abierta: no abre pestañas, no pulsa y no envía archivos.
 const resumeData = (draft, owner) => JSON.stringify([owner, draft.productId, draft.title, draft.price,
-  draft.description, draft.category, draft.condition, draft.photosSource]);
+  draft.description, draft.category, draft.condition, draft.photosSource, draft.categoryFallbacks ?? []]);
 function validResumeDraft(draft) {
   return Number.isSafeInteger(draft?.productId) && draft.productId > 0
     && typeof draft.title === 'string' && draft.title.length > 0 && draft.title.length <= 180
@@ -241,6 +277,8 @@ function validResumeDraft(draft) {
     && typeof draft.condition === 'string' && draft.condition.length > 0 && draft.condition.length <= 80
     && Array.isArray(draft.category) && draft.category.length > 0 && draft.category.length <= 4
     && draft.category.every(s => typeof s === 'string' && s.length > 0 && s.length <= 100)
+    && (draft.categoryFallbacks === undefined || (Array.isArray(draft.categoryFallbacks) && draft.categoryFallbacks.length <= 3
+      && draft.categoryFallbacks.every(s => typeof s === 'string' && s.length > 0 && s.length <= 70)))
     && typeof draft.photosSource === 'string' && /^[0-9a-f]{64}$/.test(draft.photosSource);
 }
 
@@ -300,13 +338,26 @@ async function esFormularioVacio(page) {
   return !PHOTO_UPLOAD_ERROR.test(body) && renderedPhotoCount(body) === 0;
 }
 
+// A category interruption precedes the file chooser. Only resume a draft
+// tied to this browser document, with the exact fields and a verified empty photo area.
+async function verificaFichaParcial(page, saved, draft) {
+  if (!saved.resume.epoch || await page.evaluate(() => performance.timeOrigin) !== saved.resume.epoch) return false;
+  const title = await textField(page, L.title);
+  const price = await textField(page, L.price);
+  if (!title || !price || await valueOf(title) !== draft.title
+    || (await valueOf(price)).replace(/[^0-9]/g, '') !== String(draft.price)) return false;
+  const body = await page.locator('body').innerText({ timeout: TIME });
+  if (PHOTO_UPLOAD_ERROR.test(body) || renderedPhotoCount(body) !== 0) return false;
+  return page.locator('input[type=file]').evaluateAll(els => els.every(el => !el.files?.length));
+}
+
 export async function inspectMarketplaceDraft(page, draft, count, {
   accepts = isMarketplaceForm, alive = () => true, owner,
 } = {}) {
   const revisaRuta = () => page && !page.isClosed() && accepts(page.url()) && alive();
   if (!validResumeDraft(draft) || !Number.isSafeInteger(count) || count < 1 || count > 8
     || !Number.isSafeInteger(owner) || owner < 1) return { state: 'blocked' };
-  if (!page || !accepts(page.url())) return { state: 'miss' };
+  if (!page || page.isClosed() || !accepts(page.url())) return { state: 'miss' };
   if (!revisaRuta()) return { state: 'blocked' };
   const saved = memory.get(page);
   if (!saved || !saved.resume) {
@@ -318,7 +369,10 @@ export async function inspectMarketplaceDraft(page, draft, count, {
   if (saved.resume.key !== resumeData(draft, owner)) return { state: 'blocked' };
   // Un fallo anterior a las fotos todavía puede completar la misma ficha por
   // el controlador normal. Un envío de archivos incierto nunca se repite.
-  if (!saved.photoAttempt) return { state: 'miss' };
+  if (!saved.photoAttempt) {
+    const same = await verificaFichaParcial(page, saved, draft).catch(() => false);
+    return same && revisaRuta() ? { state: 'partial' } : { state: 'blocked' };
+  }
   if (!saved.ready || saved.photoCount !== count || !saved.resume.proof) return { state: 'blocked' };
   const current = await firmaVerificada(page, draft, count, saved.resume.category, saved.resume.anteriores).catch(() => null);
   if (!current || current !== saved.resume.proof || !revisaRuta()) return { state: 'blocked' };
@@ -356,15 +410,19 @@ async function uploadViaChooser(page, files, saved, routeStillValid, catInfo, dr
 }
 
 // Prepara solo un formulario abierto. No existe una operación de envío en este controlador.
-export async function prepareMarketplaceDraft(page, draft, files, { accepts = isMarketplaceForm, alive = () => true, owner } = {}) {
+export async function prepareMarketplaceDraft(page, draft, files, { accepts = isMarketplaceForm, alive = () => true, owner, resumeOnly = false } = {}) {
   const routeStillValid = () => accepts(page.url()) && alive();
   if (!routeStillValid()) return failure('formulario', 'Abre el formulario de Marketplace en esta sesión y deja el control a Atlas.');
   if (!draft || !Number.isSafeInteger(draft.productId) || draft.productId < 1
     || !draft.title || !Number.isSafeInteger(draft.price) || draft.price < 1 || !draft.description
     || !Array.isArray(draft.category) || !draft.category.length || !draft.condition
     || !Array.isArray(files) || !files.length) return failure('datos', 'Faltan datos o fotos de la ficha.');
-  const identity = JSON.stringify([draft.productId, draft.title, draft.price, draft.description, draft.category, draft.condition, files.map(f => f.hash), owner ?? null, draft.photosSource ?? null]);
+  const identity = JSON.stringify([draft.productId, draft.title, draft.price, draft.description, draft.category, draft.condition, files.map(f => f.hash), owner ?? null, draft.photosSource ?? null, draft.categoryFallbacks ?? []]);
   let saved = memory.get(page);
+  if (resumeOnly) {
+    const state = await inspectMarketplaceDraft(page, draft, files.length, { accepts, alive, owner });
+    if (state.state !== 'partial') return failure('reanudar_formulario', 'La ficha parcial cambió o ya no está verificable. No abrí otra ni cargué fotos.');
+  }
   if (saved?.identity !== identity && saved) return failure('formulario', 'Ya hay otra ficha en esta pestaña. Abre un formulario nuevo para no sobrescribirla.');
   const firstTitle = await textField(page, L.title);
   if (!firstTitle || !routeStillValid()) return failure('titulo', 'No encontré un único campo de título.');
@@ -372,7 +430,7 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
   if (!saved) {
     saved = { identity, photoAttempt: false, productId: draft.productId, title: draft.title, price: draft.price, ready: false };
     if (Number.isSafeInteger(owner) && owner > 0 && validResumeDraft(draft)) {
-      saved.resume = { key: resumeData(draft, owner), draft, owner };
+      saved.resume = { key: resumeData(draft, owner), draft, owner, epoch: await page.evaluate(() => performance.timeOrigin) };
     }
     memory.set(page, saved);
   }
@@ -383,7 +441,16 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
     const operations = [
       ['titulo', () => writeField(page, L.title, draft.title)],
       ['precio', () => writeField(page, L.price, String(draft.price), (a,b) => a.replace(/[^0-9]/g, '') === b)],
-      ['categoria', () => selectExact(page, L.category, draft.category, catInfo)],
+      ['categoria', async () => {
+        if (await selectExact(page, L.category, draft.category, catInfo, routeStillValid, !!draft.categoryFallbacks?.length)) return true;
+        if (!routeStillValid() || !catInfo.available) return false;
+        const observed = new Set(catInfo.available.map(normalize));
+        const alternate = draft.categoryFallbacks?.find(name => observed.has(normalize(name)));
+        if (!alternate || !await selectExact(page, L.category, [alternate], {}, routeStillValid, true)) return false;
+        catInfo.chosen = normalize(alternate);
+        catInfo.fuzzy = { pedido: draft.category.join(' > '), elegido: alternate };
+        return true;
+      }],
       ['estado', () => selectCondition(page, draft.condition, conditionInfo)],
       ['descripcion', async () => {
         if (!await textField(page, L.description)) {
