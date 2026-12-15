@@ -106,3 +106,22 @@ test('Marketplace: detecta una categoría que carga tarde y completa la ficha si
     assert.deepEqual(await page.evaluate(() => [window.categoryClicks,window.uploads,window.publishes]),[1,1,0]);
   } finally { await browser.close(); }
 });
+
+test('Marketplace: si la subcategoría no existe, elige solo la familia exacta aprobada y observada', {skip}, async () => {
+  const browser = await chromium.launch({executablePath:process.env.PLAYWRIGHT_EXECUTABLE_PATH,args:['--no-sandbox']});
+  try {
+    const requested = {...draft,category:['Electrodomésticos','Planchas']};
+    const page = await browser.newPage(); await page.setContent(form); await readyCategory(page);
+    const fallback = {...requested,categoryFallbacks:['Electrodomésticos']};
+    const result = await prepareMarketplaceDraft(page,fallback,files,opt);
+    assert.equal(result.ready,true,JSON.stringify(result));
+    assert.equal(result.categoria,'electrodomesticos');
+    assert.equal((await inspect(page,{},fallback)).state,'ready');
+    assert.deepEqual(await page.evaluate(() => [window.uploads, window.publishes]),[1,0]);
+
+    const other=await browser.newPage(); await other.setContent(form); await readyCategory(other);
+    const unapproved=await prepareMarketplaceDraft(other,requested,files,opt);
+    assert.equal(unapproved.step,'categoria');
+    assert.equal(await other.evaluate(() => window.uploads),0);
+  } finally { await browser.close(); }
+});
