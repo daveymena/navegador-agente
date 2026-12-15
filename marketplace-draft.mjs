@@ -83,17 +83,18 @@ async function esperarCategoria(read, ready, alive) {
   }
   return null;
 }
-async function pickOption(page, wanted, alive) {
+async function pickOption(page, wanted, alive, exactOnly = false) {
   const menu = await esperarCategoria(() => visibleOptions(page),
     ({ items }) => items.some(i => i.name === normalize(wanted)), alive);
   if (!menu || !alive()) return { ok: false };
   const { loc, items } = menu;
   const names = [...new Set(items.map(i => i.name))];
-  const hit = resolveOption(wanted, names);
+  const hit = exactOnly ? (names.includes(normalize(wanted)) ? { name: normalize(wanted), fuzzy: false } : null)
+    : resolveOption(wanted, names);
   if (!hit) return { ok: false, available: names.slice(0, 40) };
   const matches = items.filter(i => i.name === hit.name);
   const chosen = matches.length === 1 ? matches[0] : null;
-  if (!chosen) return { ok: false, available: names.slice(0, 40) };
+  if (!chosen) return { ok: false }; // Ambiguous: do not use a fallback.
   const option = loc.nth(chosen.index);
   const stillChosen = await option.evaluate(e => (e.innerText || e.textContent || '').trim(), undefined, { timeout: TIME });
   if (!alive() || cleanName(stillChosen) !== chosen.name) return { ok: false };
@@ -101,7 +102,7 @@ async function pickOption(page, wanted, alive) {
   return { ok: true, chosen: hit.name, fuzzy: hit.fuzzy };
 }
 
-async function selectExact(page, label, path, info = {}, alive = () => true) {
+async function selectExact(page, label, path, info = {}, alive = () => true, exactOnly = false) {
   let combo = await unique(page.getByRole('combobox', { name: label }));
   if (!combo) return false;
   const current = async () => normalize(await combo.evaluate(el => {
@@ -112,14 +113,21 @@ async function selectExact(page, label, path, info = {}, alive = () => true) {
   const selected = await current();
   if (selected === final) return true;
   // Reintento tras un ajuste: la categoría ya elegida es la única opción equivalente a la pedida.
-  if (selected && !/^(category|condition|categoria|estado|selecciona.*|select.*|elige.*)$/.test(selected) && resolveOption(path.at(-1), [selected])?.fuzzy) { info.chosen = selected; return true; }
-  if (selected && !/^(category|condition|categoria|estado|selecciona.*|select.*|elige.*)$/.test(selected)) return false;
+  if (!exactOnly && selected && !/^(category|condition|categoria|estado|selecciona.*|select.*|elige.*)$/.test(selected) && resolveOption(path.at(-1), [selected])?.fuzzy) { info.chosen = selected; return true; }
+  if (selected && !/^(category|condition|categoria|estado|selecciona.*|select.*|elige.*)$/.test(selected)) {
+    if (path.slice(0, -1).some(part => normalize(part) === selected)) info.available = [selected];
+    return false;
+  }
   if (await combo.evaluate(el => el instanceof HTMLSelectElement)) {
-    if (path.length !== 1) return false;
-    const readOptions = () => combo.locator('option').evaluateAll((options, expected) =>
-      options.filter(o => !o.disabled && o.label.trim() === expected).map(o => o.value), path[0]);
+    const observed = () => combo.locator('option').evaluateAll(els => els.filter(o => !o.disabled).map(o => o.label.trim()));
+    const readOptions = () => combo.locator('option').evaluateAll((options, path) =>
+      options.filter(o => !o.disabled && o.label.trim() === path.at(-1)
+        && (path.length === 1 || (path.length === 2 && o.closest('optgroup')?.label.trim() === path[0])))
+        .map(o => o.value), path);
     const matches = await esperarCategoria(readOptions, values => values.length > 0, alive);
-    if (!alive() || matches?.length !== 1) return false;
+    if (!alive()) return false;
+    if (matches?.length === 0) info.available = await observed();
+    if (matches?.length !== 1) return false;
     await combo.selectOption({ value: matches[0] }, { timeout: TIME });
   } else {
     if (!alive()) return false;
@@ -129,11 +137,19 @@ async function selectExact(page, label, path, info = {}, alive = () => true) {
       const box = await unique(page.getByRole('listbox'));
       const option = box ? await unique(box.getByRole('option', { name, exact: true })) : null;
       if (!alive()) return false;
-      if (option && await option.isEnabled()) { await option.click({ timeout: TIME }); continue; }
+      if (option && await option.isEnabled()) {
+        await option.click({ timeout: TIME });
+        (info.visited ||= []).push(name);
+        continue;
+      }
       // Facebook también muestra categorías como botones que aparecen con demora.
-      const picked = await pickOption(page, name, alive);
-      if (!picked.ok) { info.available = picked.available; return false; }
+      const picked = await pickOption(page, name, alive, exactOnly);
+      if (!picked.ok) {
+        if (picked.available) info.available = [...(info.visited || []), ...picked.available];
+        return false;
+      }
       if (picked.fuzzy) info.fuzzy = { pedido: name, elegido: picked.chosen };
+      else (info.visited ||= []).push(name);
       info.chosen = picked.chosen;
       await new Promise(r => setTimeout(r, 400));
     }
@@ -252,7 +268,7 @@ export async function verifyMarketplacePhotos(page, count, stillHere, { waitMs =
 
 // Prueba de la ficha abierta: no abre pestañas, no pulsa y no envía archivos.
 const resumeData = (draft, owner) => JSON.stringify([owner, draft.productId, draft.title, draft.price,
-  draft.description, draft.category, draft.condition, draft.photosSource]);
+  draft.description, draft.category, draft.condition, draft.photosSource, draft.categoryFallbacks ?? []]);
 function validResumeDraft(draft) {
   return Number.isSafeInteger(draft?.productId) && draft.productId > 0
     && typeof draft.title === 'string' && draft.title.length > 0 && draft.title.length <= 180
@@ -261,6 +277,8 @@ function validResumeDraft(draft) {
     && typeof draft.condition === 'string' && draft.condition.length > 0 && draft.condition.length <= 80
     && Array.isArray(draft.category) && draft.category.length > 0 && draft.category.length <= 4
     && draft.category.every(s => typeof s === 'string' && s.length > 0 && s.length <= 100)
+    && (draft.categoryFallbacks === undefined || (Array.isArray(draft.categoryFallbacks) && draft.categoryFallbacks.length <= 3
+      && draft.categoryFallbacks.every(s => typeof s === 'string' && s.length > 0 && s.length <= 70)))
     && typeof draft.photosSource === 'string' && /^[0-9a-f]{64}$/.test(draft.photosSource);
 }
 
@@ -399,7 +417,7 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
     || !draft.title || !Number.isSafeInteger(draft.price) || draft.price < 1 || !draft.description
     || !Array.isArray(draft.category) || !draft.category.length || !draft.condition
     || !Array.isArray(files) || !files.length) return failure('datos', 'Faltan datos o fotos de la ficha.');
-  const identity = JSON.stringify([draft.productId, draft.title, draft.price, draft.description, draft.category, draft.condition, files.map(f => f.hash), owner ?? null, draft.photosSource ?? null]);
+  const identity = JSON.stringify([draft.productId, draft.title, draft.price, draft.description, draft.category, draft.condition, files.map(f => f.hash), owner ?? null, draft.photosSource ?? null, draft.categoryFallbacks ?? []]);
   let saved = memory.get(page);
   if (resumeOnly) {
     const state = await inspectMarketplaceDraft(page, draft, files.length, { accepts, alive, owner });
@@ -423,7 +441,16 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
     const operations = [
       ['titulo', () => writeField(page, L.title, draft.title)],
       ['precio', () => writeField(page, L.price, String(draft.price), (a,b) => a.replace(/[^0-9]/g, '') === b)],
-      ['categoria', () => selectExact(page, L.category, draft.category, catInfo, routeStillValid)],
+      ['categoria', async () => {
+        if (await selectExact(page, L.category, draft.category, catInfo, routeStillValid, !!draft.categoryFallbacks?.length)) return true;
+        if (!routeStillValid() || !catInfo.available) return false;
+        const observed = new Set(catInfo.available.map(normalize));
+        const alternate = draft.categoryFallbacks?.find(name => observed.has(normalize(name)));
+        if (!alternate || !await selectExact(page, L.category, [alternate], {}, routeStillValid, true)) return false;
+        catInfo.chosen = normalize(alternate);
+        catInfo.fuzzy = { pedido: draft.category.join(' > '), elegido: alternate };
+        return true;
+      }],
       ['estado', () => selectCondition(page, draft.condition, conditionInfo)],
       ['descripcion', async () => {
         if (!await textField(page, L.description)) {
