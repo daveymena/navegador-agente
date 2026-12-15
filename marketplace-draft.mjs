@@ -71,19 +71,37 @@ export function resolveOption(wanted, names) {
   if (!scored.length || (scored[1] && scored[1].score === scored[0].score)) return null;
   return { name: scored[0].n, fuzzy: true };
 }
-async function pickOption(page, name, wanted) {
-  const { loc, items } = await visibleOptions(page);
+// Wait briefly for the requested option to render, re-reading rather than
+// re-clicking the dropdown. Stop immediately if this task loses the form.
+async function esperarCategoria(read, ready, alive) {
+  const until = Date.now() + TIME;
+  let value;
+  while (alive()) {
+    value = await read();
+    if (ready(value) || Date.now() >= until) return value;
+    await new Promise(r => setTimeout(r, 150));
+  }
+  return null;
+}
+async function pickOption(page, wanted, alive) {
+  const menu = await esperarCategoria(() => visibleOptions(page),
+    ({ items }) => items.some(i => i.name === normalize(wanted)), alive);
+  if (!menu || !alive()) return { ok: false };
+  const { loc, items } = menu;
   const names = [...new Set(items.map(i => i.name))];
   const hit = resolveOption(wanted, names);
   if (!hit) return { ok: false, available: names.slice(0, 40) };
   const matches = items.filter(i => i.name === hit.name);
   const chosen = matches.length === 1 ? matches[0] : null;
   if (!chosen) return { ok: false, available: names.slice(0, 40) };
-  await loc.nth(chosen.index).click({ timeout: TIME });
+  const option = loc.nth(chosen.index);
+  const stillChosen = await option.evaluate(e => (e.innerText || e.textContent || '').trim(), undefined, { timeout: TIME });
+  if (!alive() || cleanName(stillChosen) !== chosen.name) return { ok: false };
+  await option.click({ timeout: TIME });
   return { ok: true, chosen: hit.name, fuzzy: hit.fuzzy };
 }
 
-async function selectExact(page, label, path, info = {}) {
+async function selectExact(page, label, path, info = {}, alive = () => true) {
   let combo = await unique(page.getByRole('combobox', { name: label }));
   if (!combo) return false;
   const current = async () => normalize(await combo.evaluate(el => {
@@ -98,20 +116,22 @@ async function selectExact(page, label, path, info = {}) {
   if (selected && !/^(category|condition|categoria|estado|selecciona.*|select.*|elige.*)$/.test(selected)) return false;
   if (await combo.evaluate(el => el instanceof HTMLSelectElement)) {
     if (path.length !== 1) return false;
-    const matches = await combo.locator('option').evaluateAll((options, expected) =>
+    const readOptions = () => combo.locator('option').evaluateAll((options, expected) =>
       options.filter(o => !o.disabled && o.label.trim() === expected).map(o => o.value), path[0]);
-    if (matches.length !== 1) return false;
+    const matches = await esperarCategoria(readOptions, values => values.length > 0, alive);
+    if (!alive() || matches?.length !== 1) return false;
     await combo.selectOption({ value: matches[0] }, { timeout: TIME });
   } else {
-    await combo.click({ timeout: TIME });
+    if (!alive()) return false;
+    if (await combo.getAttribute('aria-expanded') !== 'true') await combo.click({ timeout: TIME });
     if (await combo.getAttribute('aria-expanded') === 'false') await combo.press('ArrowDown', { timeout: TIME });
     for (const name of path) {
       const box = await unique(page.getByRole('listbox'));
       const option = box ? await unique(box.getByRole('option', { name, exact: true })) : null;
+      if (!alive()) return false;
       if (option && await option.isEnabled()) { await option.click({ timeout: TIME }); continue; }
-      // Facebook: categorías como botones de un menú desplegable.
-      await new Promise(r => setTimeout(r, 300));
-      const picked = await pickOption(page, name, name);
+      // Facebook también muestra categorías como botones que aparecen con demora.
+      const picked = await pickOption(page, name, alive);
       if (!picked.ok) { info.available = picked.available; return false; }
       if (picked.fuzzy) info.fuzzy = { pedido: name, elegido: picked.chosen };
       info.chosen = picked.chosen;
@@ -403,7 +423,7 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
     const operations = [
       ['titulo', () => writeField(page, L.title, draft.title)],
       ['precio', () => writeField(page, L.price, String(draft.price), (a,b) => a.replace(/[^0-9]/g, '') === b)],
-      ['categoria', () => selectExact(page, L.category, draft.category, catInfo)],
+      ['categoria', () => selectExact(page, L.category, draft.category, catInfo, routeStillValid)],
       ['estado', () => selectCondition(page, draft.condition, conditionInfo)],
       ['descripcion', async () => {
         if (!await textField(page, L.description)) {
