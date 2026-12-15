@@ -144,6 +144,7 @@ async function ventasBridge(req, res, pathname) {
     const digest = crypto.createHash('sha256').update(JSON.stringify(input)).digest('hex');
     if (digest !== grant.digest) return fail(res, 400, 'La ficha no coincide con el pedido autorizado.');
     const draft = input?.draft;
+    if (input?.resumeOnly !== undefined && input.resumeOnly !== true) return fail(res, 400, 'Modo de reanudación no válido.');
     if (typeof draft?.title !== 'string' || draft.title.length > 180 ||
       typeof draft?.description !== 'string' || draft.description.length > 4500 ||
       typeof draft?.condition !== 'string' || draft.condition.length > 80 ||
@@ -177,6 +178,11 @@ async function ventasBridge(req, res, pathname) {
         ? process.env.VENTASPRO_MARKETPLACE_TEST_URL : null;
       const accepts = prueba ? (u => u.split('?')[0] === prueba.split('?')[0]) : isMarketplaceForm;
       const result = await browser.run(async () => {
+        if (input.resumeOnly === true) {
+          const page = browser.page;
+          if (!page || page.isClosed()) return { ready: false, published: false, step: 'reanudar_formulario', reason: 'La pestaña original no está abierta. No abrí otra.' };
+          return prepareMarketplaceDraft(page, draft, files, { accepts, alive, owner: grant.sub, resumeOnly: true });
+        }
         const page = await browser.prepare();
         const opened = await openMarketplaceForm(page, { target: prueba || MARKETPLACE, accepts, alive });
         if (!opened.ok) { const { ok, ...r } = opened; return r; }
