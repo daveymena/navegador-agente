@@ -482,11 +482,11 @@ export async function openMarketplaceForm(page, { target = MARKETPLACE, accepts 
 const PUBLISH_OK = /(tu (anuncio|publicaci[oó]n|art[ií]culo) (se )?(ha )?(public[oó]|est[aá] publicad[oa]|ya est[aá] (activ[oa]|publicad[oa]))|se ha publicado|your listing (is|was) (published|live)|listing is live|listing was published|publicaci[oó]n (publicada|creada))/i;
 const PUBLISH_PENDING = /(en revisi[oó]n|pendiente de revisi[oó]n|revisaremos|se est[aá] publicando|est[aá] siendo revisad|pending review|being reviewed|under review|we.re reviewing|is being published)/i;
 const PUBLISH_ERROR = /(no se pudo publicar|no pudimos publicar|algo sali[oó] mal|ha ocurrido un error|se produjo un error|error al publicar|couldn.t (publish|post)|something went wrong|could not (publish|post)|no cumple|infring|violates|no puedes publicar|no se puede publicar)/i;
-export function marketplaceItemIdentity(address) {
+export function marketplaceItemIdentity(address, fixtureOrigin) {
   try {
     const u = new URL(address);
     const result = /^\/marketplace\/item\/(\d+)\/?$/i.exec(u.pathname);
-    if (u.origin !== 'https://www.facebook.com' || u.username || u.password || !result) return null;
+    if ((u.origin !== 'https://www.facebook.com' && u.origin !== fixtureOrigin) || u.username || u.password || !result) return null;
     return { url: u.origin + '/marketplace/item/' + result[1] + '/', listingId: result[1] };
   } catch { return null; }
 }
@@ -504,7 +504,7 @@ export async function inspectMarketplaceListingDetail(page, title) {
   const exact = candidates.filter(x => normalize(x.title) === normalize(title));
   return exact.length === 1 ? exact[0].context || null : null;
 }
-async function anuncioEnListado(page, title) {
+async function anuncioEnListado(page, title, fixtureOrigin) {
   const wanted = normalize(title);
   // A title and a badge elsewhere in the seller list don't identify one item.
   const cards = await page.locator('article,[role=article],[role=listitem]').filter({ visible: true }).evaluateAll(els => els.map(el => ({
@@ -515,9 +515,9 @@ async function anuncioEnListado(page, title) {
   if (matching.length !== 1) return null;
   const card = matching[0];
   const links = [...new Set(card.urls.flatMap(link => {
-    const item = marketplaceItemIdentity(link); return item ? [item.url] : [];
+    const item = marketplaceItemIdentity(link, fixtureOrigin); return item ? [item.url] : [];
   }))];
-  return { text: card.text, item: links.length === 1 ? marketplaceItemIdentity(links[0]) : null };
+  return { text: card.text, item: links.length === 1 ? marketplaceItemIdentity(links[0], fixtureOrigin) : null };
 }
 
 async function bodyText(page) { return await page.locator('body').innerText().catch(() => ''); }
@@ -609,7 +609,7 @@ async function buttonNames(page) {
   return (await page.getByRole('button').filter({ visible: true }).evaluateAll(els => els.map(e => (e.innerText || e.getAttribute('aria-label') || '').trim().split('\n')[0]).filter(Boolean)).catch(() => [])).slice(0, 25);
 }
 
-export async function publishMarketplaceDraft(page, expected, { accepts = isMarketplaceForm, alive = () => true, ledger, now = () => new Date().toISOString(), waitMs = 25_000 } = {}) {
+export async function publishMarketplaceDraft(page, expected, { accepts = isMarketplaceForm, alive = () => true, ledger, now = () => new Date().toISOString(), waitMs = 25_000, fixtureOrigin } = {}) {
   const base = { ready: false, published: false };
   const out = (step, reason, extra = {}) => ({ ...base, step, reason, ...extra });
   if (!ledger || !expected || !Number.isSafeInteger(expected.productId) || !expected.aprobacion || !/^[\w.:-]{6,120}$/.test(String(expected.aprobacion))) {
@@ -687,13 +687,13 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
     await new Promise(r => setTimeout(r, 700));
     let pathname = '';
     const address = page.url();
-    try { const u = new URL(address); if (u.origin === 'https://www.facebook.com') pathname = u.pathname; } catch {}
+    try { const u = new URL(address); if ((u.origin === 'https://www.facebook.com' || u.origin === fixtureOrigin)) pathname = u.pathname; } catch {}
     after = await bodyText(page);
     const identity = marketplaceItemIdentity(address);
     const detail = identity ? await inspectMarketplaceListingDetail(page, expected.title) : null;
     const isListing = Boolean(identity && detail);
     const sellerList = SELLER_LIST_URL.test(pathname);
-    const card = sellerList ? await anuncioEnListado(page, expected.title) : null;
+    const card = sellerList ? await anuncioEnListado(page, expected.title, fixtureOrigin) : null;
     const errNow = PUBLISH_ERROR.exec(after);
     if (!sellerList && errNow && !PUBLISH_ERROR.test(baseline)) errorVisto = errNow[0];
 
