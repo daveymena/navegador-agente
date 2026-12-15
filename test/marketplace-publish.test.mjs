@@ -18,10 +18,10 @@ const page1 = mode => '<!doctype html><meta charset=utf-8><title>Crear publicaci
   '<button type=button id=pub onclick="window.pubClicks++;publicar()">Publicar</button></div><h2>Vista previa</h2><p id=ciudadPreview>Publicado hace unos segundos en Cali</p><div id=res></div>' +
   '<script>window.sigClicks=0;window.pubClicks=0;document.getElementById("f").addEventListener("change",e=>{document.getElementById("cnt").textContent="Se han adjuntado "+e.target.files.length+" fotos"});' +
   'function publicar(){const mode=' + JSON.stringify(mode) + ';setTimeout(()=>{' +
-  ' if(mode==="ok"){history.pushState({},"","/marketplace/item/123456");document.body.innerHTML="<h1>Peluche de prueba</h1><p>Tu anuncio se publicó en Marketplace.</p>";}' +
+  ' if(mode==="ok"){history.pushState({},"","/marketplace/item/123456");document.body.innerHTML="<main><h1>Peluche de prueba</h1><p>Tu anuncio se publicó en Marketplace.</p></main>";}' +
   ' else if(mode==="seller"){history.pushState({},"","/marketplace/you/selling");document.getElementById("res").innerHTML="<h2>Peluche de prueba</h2><p>Publicación publicada</p><article>Otro anuncio: pendiente de revisión.</article>";}' +
-  ' else if(mode==="seller-review"){history.pushState({},"","/marketplace/you/selling");document.getElementById("res").innerHTML="<article><h2>Peluche de prueba</h2><p>Publicación publicada</p><p>Esta publicación se está revisando.</p></article>";}' +
-  ' else if(mode==="review"){document.body.innerHTML="<p>Tu publicación está en revisión.</p>";}' +
+  ' else if(mode==="seller-review"){history.pushState({},"","/marketplace/you/selling");document.getElementById("res").innerHTML="<article><h2>Peluche de prueba</h2><p>Publicación publicada</p><p>Esta publicación se está revisando.</p><a href=/marketplace/item/123456>Ver anuncio</a></article>";}' +
+  ' else if(mode==="review"){history.pushState({},"","/marketplace/item/123456");document.body.innerHTML="<main><h1>Peluche de prueba</h1><p>Tu publicación está en revisión.</p></main>";}' +
   ' else if(mode==="error"){document.getElementById("res").textContent="Algo salió mal. No se pudo publicar tu anuncio.";}' +
   ' },400);}' +
   '<\/script>';
@@ -50,13 +50,13 @@ const skip = !process.env.PLAYWRIGHT_EXECUTABLE_PATH;
 test('éxito: Siguiente -> Publicar, detecta la confirmación de Facebook y no repite con la misma aprobación', { skip }, async () => {
   const t = await setup('ok'); const ledger = memLedger();
   try {
-    const r = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, ledger, waitMs: 6000 });
+    const r = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, fixtureOrigin: new URL(t.page.url()).origin, ledger, waitMs: 6000 });
     assert.equal(r.published, true, JSON.stringify(r));
     assert.equal(r.estado, 'publicada');
-    assert.match(r.url, /\/marketplace\/item\/123456$/);
+    assert.match(r.url, /\/marketplace\/item\/123456\/$/);
     assert.equal(ledger.get('turno-abc123:429').estado, 'publicada');
     // Reintento con la misma aprobación: no vuelve a pulsar nada.
-    const again = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, ledger, waitMs: 2000 });
+    const again = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, fixtureOrigin: new URL(t.page.url()).origin, ledger, waitMs: 2000 });
     assert.equal(again.repetido, true);
     assert.equal(again.published, true);
   } finally { await t.close(); }
@@ -65,12 +65,12 @@ test('éxito: Siguiente -> Publicar, detecta la confirmación de Facebook y no r
 test('error de Facebook: lo informa tal cual y no reintenta', { skip }, async () => {
   const t = await setup('error'); const ledger = memLedger();
   try {
-    const r = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, ledger, waitMs: 3000 });
+    const r = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, fixtureOrigin: new URL(t.page.url()).origin, ledger, waitMs: 3000 });
     assert.equal(r.published, false);
     assert.equal(r.estado, 'error');
     assert.match(r.reason, /Facebook mostró un error/);
     assert.deepEqual(await clicks(t.page), { sig: 1, pub: 1 });
-    const again = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, ledger, waitMs: 1000 });
+    const again = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, fixtureOrigin: new URL(t.page.url()).origin, ledger, waitMs: 1000 });
     assert.equal(again.repetido, true);
     assert.deepEqual(await clicks(t.page), { sig: 1, pub: 1 });
   } finally { await t.close(); }
@@ -79,7 +79,7 @@ test('error de Facebook: lo informa tal cual y no reintenta', { skip }, async ()
 test('sin confirmación visible: queda como incierto, una sola pulsación', { skip }, async () => {
   const t = await setup('silent'); const ledger = memLedger();
   try {
-    const r = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, ledger, waitMs: 2500 });
+    const r = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, fixtureOrigin: new URL(t.page.url()).origin, ledger, waitMs: 2500 });
     assert.equal(r.published, false);
     assert.equal(r.estado, 'incierto');
     assert.deepEqual(await clicks(t.page), { sig: 1, pub: 1 });
@@ -89,7 +89,7 @@ test('sin confirmación visible: queda como incierto, una sola pulsación', { sk
 test('en revisión cuenta como publicada pendiente', { skip }, async () => {
   const t = await setup('review'); const ledger = memLedger();
   try {
-    const r = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, ledger, waitMs: 4000 });
+    const r = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, fixtureOrigin: new URL(t.page.url()).origin, ledger, waitMs: 4000 });
     assert.equal(r.published, true);
     assert.equal(r.estado, 'en_revision');
   } finally { await t.close(); }
@@ -98,17 +98,17 @@ test('en revisión cuenta como publicada pendiente', { skip }, async () => {
 test('rechaza sin aprobación, con ficha distinta o sin ficha preparada: no pulsa nada', { skip }, async () => {
   const t = await setup('ok'); const ledger = memLedger();
   try {
-    assert.equal((await publishMarketplaceDraft(t.page, exp({ aprobacion: '' }), { accepts: t.accepts, ledger })).step, 'aprobacion');
-    assert.equal((await publishMarketplaceDraft(t.page, exp({ title: 'Otro título' }), { accepts: t.accepts, ledger })).step, 'ficha');
-    assert.equal((await publishMarketplaceDraft(t.page, exp({ productId: 430 }), { accepts: t.accepts, ledger })).step, 'ficha');
-    assert.equal((await publishMarketplaceDraft(t.page, exp({ price: 1 }), { accepts: t.accepts, ledger })).step, 'ficha');
-    assert.equal((await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, ledger: null })).step, 'aprobacion');
-    assert.equal((await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, ledger, alive: () => false })).step, 'formulario');
+    assert.equal((await publishMarketplaceDraft(t.page, exp({ aprobacion: '' }), { accepts: t.accepts, fixtureOrigin: new URL(t.page.url()).origin, ledger })).step, 'aprobacion');
+    assert.equal((await publishMarketplaceDraft(t.page, exp({ title: 'Otro título' }), { accepts: t.accepts, fixtureOrigin: new URL(t.page.url()).origin, ledger })).step, 'ficha');
+    assert.equal((await publishMarketplaceDraft(t.page, exp({ productId: 430 }), { accepts: t.accepts, fixtureOrigin: new URL(t.page.url()).origin, ledger })).step, 'ficha');
+    assert.equal((await publishMarketplaceDraft(t.page, exp({ price: 1 }), { accepts: t.accepts, fixtureOrigin: new URL(t.page.url()).origin, ledger })).step, 'ficha');
+    assert.equal((await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, fixtureOrigin: new URL(t.page.url()).origin, ledger: null })).step, 'aprobacion');
+    assert.equal((await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, fixtureOrigin: new URL(t.page.url()).origin, ledger, alive: () => false })).step, 'formulario');
     assert.deepEqual(await clicks(t.page), { sig: 0, pub: 0 });
     // Otra pestaña sin ficha preparada.
     const other = await t.page.context().newPage();
     await other.goto(t.page.url());
-    assert.equal((await publishMarketplaceDraft(other, exp(), { accepts: t.accepts, ledger })).step, 'ficha');
+    assert.equal((await publishMarketplaceDraft(other, exp(), { accepts: t.accepts, fixtureOrigin: new URL(t.page.url()).origin, ledger })).step, 'ficha');
   } finally { await t.close(); }
 });
 
@@ -116,7 +116,7 @@ test('si no puede reservar el intento, no pulsa Publicar', { skip }, async () =>
   const t = await setup('ok');
   try {
     const ledger = { get: () => null, set() { throw new Error('Almacenamiento no disponible'); } };
-    const r = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, ledger, waitMs: 3000 });
+    const r = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, fixtureOrigin: new URL(t.page.url()).origin, ledger, waitMs: 3000 });
     assert.equal(r.step, 'registro_no_disponible');
     assert.equal(r.published, false);
     assert.equal((await clicks(t.page)).pub, 0);
@@ -127,7 +127,7 @@ test('si desaparecen las fotos tras la preparación no avanza ni publica', { ski
   const t = await setup('ok'); const ledger = memLedger();
   try {
     await t.page.locator('#cnt').evaluate(el => { el.textContent = 'Fotos · 0/10 Puedes añadir un máximo de 10 fotos'; });
-    const r = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, ledger, waitMs: 1000 });
+    const r = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, fixtureOrigin: new URL(t.page.url()).origin, ledger, waitMs: 1000 });
     assert.equal(r.step, 'fotos_no_verificadas');
     assert.deepEqual(await clicks(t.page), { sig: 0, pub: 0 });
     assert.equal(ledger.get('turno-abc123:429'), null);
@@ -137,11 +137,11 @@ test('si desaparecen las fotos tras la preparación no avanza ni publica', { ski
 test('un título en Tus publicaciones nunca se anuncia como activo sin ficha individual', { skip }, async () => {
   const t = await setup('seller'); const ledger = memLedger();
   try {
-    const r = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, ledger, waitMs: 2000 });
+    const r = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, fixtureOrigin: new URL(t.page.url()).origin, ledger, waitMs: 2000 });
     assert.equal(r.estado, 'incierto');
     assert.equal(r.published, false);
     assert.deepEqual(await clicks(t.page), { sig: 1, pub: 1 });
-    assert.equal((await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, ledger })).repetido, true);
+    assert.equal((await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, fixtureOrigin: new URL(t.page.url()).origin, ledger })).repetido, true);
     assert.deepEqual(await clicks(t.page), { sig: 1, pub: 1 });
   } finally { await t.close(); }
 });
@@ -149,10 +149,11 @@ test('un título en Tus publicaciones nunca se anuncia como activo sin ficha ind
 test('una revisión ligada a la ficha tiene prioridad sobre un mensaje provisional de publicación', { skip }, async () => {
   const t = await setup('seller-review');
   try {
-    const r = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, ledger: memLedger(), waitMs: 2200 });
+    const r = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, fixtureOrigin: new URL(t.page.url()).origin, ledger: memLedger(), waitMs: 2200 });
     assert.equal(r.estado, 'en_revision');
     assert.equal(r.step, 'en_revision');
-    assert.equal(r.url, '');
+    assert.match(r.url, /\/marketplace\/item\/123456\/$/);
+    assert.equal(r.listingId, '123456');
     assert.deepEqual(await clicks(t.page), { sig: 1, pub: 1 });
   } finally { await t.close(); }
 });
@@ -160,9 +161,9 @@ test('una revisión ligada a la ficha tiene prioridad sobre un mensaje provision
 test('Marketplace: no avanza si falta ciudad o si el texto no prueba una selección', { skip }, async () => {
   const t = await setup('ok');
   try {
-    assert.equal((await publishMarketplaceDraft(t.page, exp({ city: undefined }), { accepts: t.accepts, ledger: memLedger() })).step, 'ubicacion');
+    assert.equal((await publishMarketplaceDraft(t.page, exp({ city: undefined }), { accepts: t.accepts, fixtureOrigin: new URL(t.page.url()).origin, ledger: memLedger() })).step, 'ubicacion');
     await t.page.locator('#ciudadPreview').evaluate(el => { el.textContent = 'Publicado hace unos segundos en Mexicali'; });
-    const r = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, ledger: memLedger(), waitMs: 500 });
+    const r = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, fixtureOrigin: new URL(t.page.url()).origin, ledger: memLedger(), waitMs: 500 });
     assert.equal(r.step, 'ubicacion');
     assert.deepEqual(await clicks(t.page), { sig: 0, pub: 0 });
   } finally { await t.close(); }
@@ -183,7 +184,7 @@ test('Marketplace: selecciona la coincidencia exacta ofrecida y la verifica en e
         options.innerHTML = '';
       });
     });
-    const r = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, ledger: memLedger(), waitMs: 4500 });
+    const r = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, fixtureOrigin: new URL(t.page.url()).origin, ledger: memLedger(), waitMs: 4500 });
     assert.equal(r.estado, 'publicada', JSON.stringify(r));
   } finally { await t.close(); }
 });
@@ -196,7 +197,7 @@ test('Marketplace: no publica si Siguiente cambia la ciudad confirmada', { skip 
         document.querySelector('#ciudadPreview').textContent = 'Publicado hace unos segundos en Bogotá';
       });
     });
-    const r = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, ledger: memLedger(), waitMs: 500 });
+    const r = await publishMarketplaceDraft(t.page, exp(), { accepts: t.accepts, fixtureOrigin: new URL(t.page.url()).origin, ledger: memLedger(), waitMs: 500 });
     assert.equal(r.step, 'ubicacion');
     assert.deepEqual(await clicks(t.page), { sig: 1, pub: 0 });
   } finally { await t.close(); }
