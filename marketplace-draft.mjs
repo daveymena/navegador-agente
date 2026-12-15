@@ -689,7 +689,7 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
     const address = page.url();
     try { const u = new URL(address); if ((u.origin === 'https://www.facebook.com' || u.origin === fixtureOrigin)) pathname = u.pathname; } catch {}
     after = await bodyText(page);
-    const identity = marketplaceItemIdentity(address);
+    const identity = marketplaceItemIdentity(address, fixtureOrigin);
     const detail = identity ? await inspectMarketplaceListingDetail(page, expected.title) : null;
     const isListing = Boolean(identity && detail);
     const sellerList = SELLER_LIST_URL.test(pathname);
