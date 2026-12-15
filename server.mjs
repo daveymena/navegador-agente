@@ -149,6 +149,8 @@ async function ventasBridge(req, res, pathname) {
       typeof draft?.description !== 'string' || draft.description.length > 4500 ||
       typeof draft?.condition !== 'string' || draft.condition.length > 80 ||
       !Array.isArray(draft.category) || draft.category.length > 4 || draft.category.some(s => typeof s !== 'string' || !s || s.length > 100) ||
+      (draft.categoryFallbacks !== undefined && (!Array.isArray(draft.categoryFallbacks) || draft.categoryFallbacks.length > 3
+        || draft.categoryFallbacks.some(s => typeof s !== 'string' || !s || s.length > 70))) ||
       !Array.isArray(input?.images) || input.images.length < 1 || input.images.length > 8) {
       return fail(res, 400, 'Ficha de Marketplace no válida.');
     }
