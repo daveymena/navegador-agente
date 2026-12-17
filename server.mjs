@@ -29,6 +29,7 @@ const ventasNavigationOrigins = new Set([
   'https://www.instagram.com', 'https://instagram.com',
   'https://www.tiktok.com', 'https://tiktok.com',
   'https://web.telegram.org', 'https://t.me', 'https://telegram.me',
+  'https://web.whatsapp.com',
   ...ventasOrigins,
   ...String(process.env.VENTASPRO_ATLAS_ORIGINS || '').split(',').map(s => s.trim()).filter(s => /^https:\/\/(?:[a-z0-9-]+\.)+[a-z]{2,}$/i.test(s)
     // Solo para pruebas locales: un origen http de red privada, si la instalación lo permite.
