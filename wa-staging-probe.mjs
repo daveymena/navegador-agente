@@ -1,7 +1,9 @@
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const base = 'http://127.0.0.1:3000';
+const port = Number(process.env.PORT || 3000);
+if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('Invalid staging port');
+const base = `http://127.0.0.1:${port}`;
 const app = spawn(process.execPath, ['server.mjs'], { stdio: 'inherit' });
 for (const signal of ['SIGTERM','SIGINT']) process.on(signal, () => app.kill(signal));
 app.on('exit', code => process.exit(code ?? 0));
