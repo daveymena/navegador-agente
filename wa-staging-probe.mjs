@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { mkdtemp, writeFile, unlink, rmdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,7 +8,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 const port = Number(process.env.PORT || 3000);
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('Invalid staging port');
 const base = `http://127.0.0.1:${port}`;
-const app = spawn(process.execPath, ['server.mjs'], { stdio: 'inherit' });
+const testSecret = !process.env.ATLAS_WA_MONITOR_SECRET ? randomBytes(32).toString('hex') : '';
+const env = testSecret ? { ...process.env, ATLAS_WA_MONITOR_SECRET: testSecret, ATLAS_WA_MONITOR_LOCAL_TEST: '1' } : process.env;
+const app = spawn(process.execPath, ['server.mjs'], { stdio: 'inherit', env });
 for (const signal of ['SIGTERM','SIGINT']) process.on(signal, () => app.kill(signal));
 app.on('exit', code => process.exit(code ?? 0));
 
@@ -37,6 +40,19 @@ async function checkQr() {
     await rmdir(directory).catch(() => {});
   }
 }
+async function verifyPrivateRoute() {
+  if (!testSecret) return;
+  const url = 'http://127.0.0.1:3001/pairing-status';
+  const unauthorized = await fetch(url, { signal: AbortSignal.timeout(4500) });
+  if (unauthorized.status !== 404) throw Error('private monitor did not reject anonymous access');
+  const auth = await fetch(url, { headers: { authorization: 'Bearer ' + testSecret }, signal: AbortSignal.timeout(6500) });
+  const state = await auth.json();
+  if (!auth.ok || state.state !== 'qr' || !/^iVBORw0KGgo/.test(state.image || '')) {
+    console.log('[WA_MONITOR] QR_FRAME_NOT_READY');
+    return;
+  }
+  console.log('[WA_MONITOR] PRIVATE_QR_FRAME_OK');
+}
 async function verify() {
   for (let attempt=0;;attempt++) {
     try { await api('/healthz'); break; }
@@ -55,6 +71,7 @@ async function verify() {
     sawPairing ||= pairing;
     if (pairing && await checkQr()) {
       console.log('[WA_PROBE] QR_VISIBLE (captura verificada; codigo no registrado)');
+      await verifyPrivateRoute();
       return;
     }
     if (unsupported) {
