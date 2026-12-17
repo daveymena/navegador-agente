@@ -1707,7 +1707,7 @@ if (/^[0-9a-f]{64}$/.test(waProofSecret)) {
         const page = await browser.prepare();
         if (new URL(page.url()).origin !== waOrigin) return { state: 'loading' };
         if (await page.locator('#pane-side').isVisible()) return { state: 'linked' };
-        const qr = page.locator('[data-ref] canvas, canvas[aria-label*="scan" i], canvas[aria-label*="escane" i]').first();
+        const qr = page.locator('[data-ref] canvas, canvas[aria-label*="scan" i], canvas[aria-label*="escane" i], canvas[aria-label*="qr" i]').first();
         if (!(await qr.isVisible())) return { state: 'loading' };
         const png = await qr.screenshot({ type: 'png', timeout: 2500, animations: 'disabled' });
         if (new URL(page.url()).origin !== waOrigin || await page.locator('#pane-side').isVisible()) {
@@ -1721,6 +1721,6 @@ if (/^[0-9a-f]{64}$/.test(waProofSecret)) {
     } finally { busy = false; }
   });
   waPrivate.on('error', () => console.error('[WA_MONITOR] internal listener unavailable'));
-  waPrivate.listen(3001, '0.0.0.0', () => console.log('[WA_MONITOR] internal listener ready'));
+  waPrivate.listen(3001, process.env.ATLAS_WA_MONITOR_LOCAL_TEST === '1' ? '127.0.0.1' : '0.0.0.0', () => console.log('[WA_MONITOR] internal listener ready'));
   server.once('close', () => waPrivate.close());
 }
