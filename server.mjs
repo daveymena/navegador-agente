@@ -1680,3 +1680,47 @@ process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('unhandledRejection', error => console.error('Promesa rechazada:', error?.message || error));
 
 export { server, browser, config, state };
+
+
+/** Isolated WhatsApp pilot. The main Atlas server is still loopback-only. */
+const waProofSecret = process.env.ATLAS_WA_MONITOR_SECRET || '';
+if (/^[0-9a-f]{64}$/.test(waProofSecret)) {
+  const waOrigin = 'https://web.whatsapp.com';
+  const waAuth = Buffer.from('Bearer ' + waProofSecret);
+  let busy = false;
+  const waPrivate = http.createServer(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Type', 'application/json');
+    if (req.method !== 'GET' || req.url !== '/pairing-status' || req.headers.origin) {
+      return json(res, 404, { state: 'unavailable' });
+    }
+    const provided = Buffer.from(String(req.headers.authorization || ''));
+    if (provided.length !== waAuth.length || !crypto.timingSafeEqual(provided, waAuth)) {
+      return json(res, 404, { state: 'unavailable' });
+    }
+    if (busy) return json(res, 200, { state: 'loading' });
+    busy = true;
+    try {
+      await startBrowser();
+      const result = await browser.run(async () => {
+        const page = await browser.prepare();
+        if (new URL(page.url()).origin !== waOrigin) return { state: 'loading' };
+        if (await page.locator('#pane-side').isVisible()) return { state: 'linked' };
+        const qr = page.locator('[data-ref] canvas, canvas[aria-label*="scan" i], canvas[aria-label*="escane" i]').first();
+        if (!(await qr.isVisible())) return { state: 'loading' };
+        const png = await qr.screenshot({ type: 'png', timeout: 2500, animations: 'disabled' });
+        if (new URL(page.url()).origin !== waOrigin || await page.locator('#pane-side').isVisible()) {
+          return { state: 'loading' };
+        }
+        return { state: 'qr', image: png.toString('base64') };
+      });
+      return json(res, 200, result);
+    } catch {
+      return json(res, 503, { state: 'unavailable' });
+    } finally { busy = false; }
+  });
+  waPrivate.on('error', () => console.error('[WA_MONITOR] internal listener unavailable'));
+  waPrivate.listen(3001, '0.0.0.0', () => console.log('[WA_MONITOR] internal listener ready'));
+  server.once('close', () => waPrivate.close());
+}
