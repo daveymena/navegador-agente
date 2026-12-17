@@ -27,7 +27,7 @@ ENV NODE_ENV=production \
     DATA_DIR=/app/data
 
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends tini xvfb xauth \
+  && apt-get install -y --no-install-recommends tini xvfb xauth zbar-tools \
   && rm -rf /var/lib/apt/lists/* \
   && mkdir -p /app/data
 VOLUME ["/app/data"]
