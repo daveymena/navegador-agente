@@ -1,4 +1,7 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdtemp, writeFile, unlink, rmdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const port = Number(process.env.PORT || 3000);
@@ -13,6 +16,27 @@ async function api(path, options) {
   if (!r.ok) throw Error(path + ' HTTP ' + r.status);
   return r;
 }
+async function checkQr() {
+  const { apiToken, url } = await (await api('/api/state')).json();
+  if (new URL(url).origin !== 'https://web.whatsapp.com' || !apiToken) return false;
+  const png = await (await api('/api/v1/browser/screenshot?format=png', {
+    headers: { authorization: 'Bearer ' + apiToken },
+  })).arrayBuffer();
+  const directory = await mkdtemp(join(tmpdir(), 'wa-qr-'));
+  const file = join(directory, 'capture.png');
+  try {
+    await writeFile(file, Buffer.from(png), { mode: 0o600, flag: 'wx' });
+    // Captured output is never printed, stored, or returned. Status alone reports detection.
+    const result = spawnSync('zbarimg', ['--quiet', '--nodbus', '-Sdisable', '-Sqrcode.enable', file], {
+      stdio: 'ignore', timeout: 5000,
+    });
+    if (result.status !== 0 && result.status !== 4) throw Error('QR reader unavailable');
+    return result.status === 0;
+  } finally {
+    await unlink(file).catch(() => {});
+    await rmdir(directory).catch(() => {});
+  }
+}
 async function verify() {
   for (let attempt=0;;attempt++) {
     try { await api('/healthz'); break; }
@@ -22,17 +46,23 @@ async function verify() {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ url: 'https://web.whatsapp.com/' }),
   });
-  for(let attempt=0; attempt<14; attempt++) {
+  let sawPairing = false;
+  for(let attempt=0; attempt<20; attempt++) {
     const { observation } = await (await api('/api/browser/observe')).json();
     const state = JSON.stringify(observation ?? {});
     const pairing = /scan.{0,60}QR|escane.{0,60}QR|log in with phone number|link with phone number|vincula.{0,40}número de teléfono/i.test(state);
     const unsupported = /works with Google Chrome|download Google Chrome|descargar Google Chrome/i.test(state);
-    if (pairing || unsupported) {
-      console.log('[WA_PROBE] ' + (pairing ? 'PAIRING_SCREEN' : 'BROWSER_NOTICE'));
+    sawPairing ||= pairing;
+    if (pairing && await checkQr()) {
+      console.log('[WA_PROBE] QR_VISIBLE (captura verificada; codigo no registrado)');
+      return;
+    }
+    if (unsupported) {
+      console.log('[WA_PROBE] BROWSER_NOTICE');
       return;
     }
     await delay(1800);
   }
-  console.log('[WA_PROBE] INDETERMINATE');
+  console.log('[WA_PROBE] ' + (sawPairing ? 'PAIRING_SCREEN_NO_QR' : 'INDETERMINATE'));
 }
 verify().catch(error => console.log('[WA_PROBE] CHECK_FAILED ' + error.message));
