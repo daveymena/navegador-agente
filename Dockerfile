@@ -1,10 +1,11 @@
 FROM node:22-bookworm
 WORKDIR /app
 
-# Dependencias de sistema y Chromium de Playwright
+# Prueba aislada con Google Chrome estable
 COPY package*.json ./
 RUN npm ci --omit=dev \
-  && npx playwright install --with-deps chromium
+  && npx playwright install --with-deps chrome \
+  && /opt/google/chrome/chrome --version
 
 # Todos los módulos: un .mjs nuevo no puede quedarse fuera de la imagen.
 COPY *.mjs ./
@@ -16,12 +17,13 @@ COPY scripts ./scripts
 ENV NODE_ENV=production \
     PORT=3000 \
     HOST=0.0.0.0 \
-    CHROME_CHANNEL=chromium \
+    CHROME_CHANNEL=chrome \
+    CHROME_EXECUTABLE_PATH=/opt/google/chrome/chrome \
     HEADLESS=1 \
     AUTO_START_BROWSER=1 \
     ALLOW_EXTERNAL_BROWSING=1 \
     ALLOW_PRIVATE_NETWORK=0 \
-    PERSIST_LLM_KEY=1 \
+    PERSIST_LLM_KEY=0 \
     DATA_DIR=/app/data
 
 RUN apt-get update \
