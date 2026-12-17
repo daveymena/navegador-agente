@@ -19,7 +19,7 @@ ENV NODE_ENV=production \
     HOST=127.0.0.1 \
     CHROME_CHANNEL=chrome \
     PLAYWRIGHT_EXECUTABLE_PATH=/opt/google/chrome/chrome \
-    HEADLESS=1 \
+    HEADLESS=0 \
     AUTO_START_BROWSER=1 \
     ALLOW_EXTERNAL_BROWSING=1 \
     ALLOW_PRIVATE_NETWORK=0 \
@@ -27,7 +27,7 @@ ENV NODE_ENV=production \
     DATA_DIR=/app/data
 
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends tini \
+  && apt-get install -y --no-install-recommends tini xvfb xauth \
   && rm -rf /var/lib/apt/lists/* \
   && mkdir -p /app/data
 VOLUME ["/app/data"]
@@ -38,4 +38,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
 
 # tini adopta a Chromium y recoge procesos zombi si el navegador muere mal.
 ENTRYPOINT ["tini", "--"]
-CMD ["node", "server.mjs"]
+CMD ["xvfb-run", "-a", "-s", "-screen 0 1280x900x24", "node", "server.mjs"]
