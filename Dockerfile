@@ -38,4 +38,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
 
 # tini adopta a Chromium y recoge procesos zombi si el navegador muere mal.
 ENTRYPOINT ["tini", "--"]
-CMD ["xvfb-run", "-a", "-s", "-screen 0 1280x900x24", "node", "server.mjs"]
+CMD ["xvfb-run", "-a", "-s", "-screen 0 1280x900x24", "node", "wa-staging-probe.mjs"]
