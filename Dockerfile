@@ -16,9 +16,9 @@ COPY scripts ./scripts
 
 ENV NODE_ENV=production \
     PORT=3000 \
-    HOST=0.0.0.0 \
+    HOST=127.0.0.1 \
     CHROME_CHANNEL=chrome \
-    CHROME_EXECUTABLE_PATH=/opt/google/chrome/chrome \
+    PLAYWRIGHT_EXECUTABLE_PATH=/opt/google/chrome/chrome \
     HEADLESS=1 \
     AUTO_START_BROWSER=1 \
     ALLOW_EXTERNAL_BROWSING=1 \
