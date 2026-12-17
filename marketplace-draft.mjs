@@ -608,6 +608,20 @@ export async function inspectMarketplaceListingDetail(page, title) {
   const exact = candidates.filter(x => normalize(x.title) === normalize(title));
   return exact.length === 1 ? exact[0].context || null : null;
 }
+// Mis anuncios can be the actual result page without a toast. Only use a
+// single visible seller card with the exact title, price, status and direct item link.
+export function confirmarTarjetaActivaMarketplace(card, title, price) {
+  if (!card?.item || !Number.isSafeInteger(price) || price <= 0) return false;
+  const rows = String(card.text || '').split(/\r?\n/).map(s => s.trim())
+    .filter(s => s && normalize(s) !== normalize(title));
+  const hasPrice = rows.some(row => {
+    const found = /^(?:COP\s*\$?|COL\$|\$)\s*(\d+|\d{1,3}(?:[., ]\d{3})+)(?:\s*COP)?$/i.exec(row);
+    return found && Number(found[1].replace(/[., ]/g, '')) === price;
+  });
+  const otherStatus = /^(?:(?:estado|status)\s*:\s*)?(?:no activ[oa]|inactiv[oa]|inactive|borrador|draft|vendid[oa]|sold|eliminad[oa]|deleted|ocult[oa]|hidden|pausad[oa]|paused|disponibilidad pendiente|pending|rechazad[oa]|rejected|agotad[oa]|out of stock)$/i;
+  return hasPrice && !PUBLISH_PENDING.test(rows.join('\n')) && !rows.some(row => otherStatus.test(row)) &&
+    rows.some(row => /^(?:(?:estado|status)\s*:\s*)?(?:activ[oa]|active|publicad[oa]|published)$/i.test(row));
+}
 async function anuncioEnListado(page, title, fixtureOrigin) {
   const wanted = normalize(title);
   // A title and a badge elsewhere in the seller list don't identify one item.
@@ -789,6 +803,7 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
   };
   while (Date.now() < deadline) {
     await new Promise(r => setTimeout(r, 700));
+    if (!alive()) break;
     let pathname = '';
     const address = page.url();
     try { const u = new URL(address); if ((u.origin === 'https://www.facebook.com' || u.origin === fixtureOrigin)) pathname = u.pathname; } catch {}
@@ -816,8 +831,12 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
       estado = 'incierto';
       continue;
     }
-    // The seller list, a title match, or an unrelated "published" message isn't
-    // enough. Wait for an individual item with evidence that it was published.
+    if (sellerList && confirmarTarjetaActivaMarketplace(card, expected.title, expected.price)) {
+      estado = 'publicada'; evidencia = 'Mis anuncios muestra una ficha activa con el título y precio aprobados';
+      guardarResultado({ estado, ...card.item, evidencia, at: now() });
+      return { ready: true, published: true, estado, ...card.item, evidencia, step: 'publicado' };
+    }
+    // Without status and identity in the seller list, wait for a verified item detail.
     const checked = isListing && (PUBLISH_OK.exec(detail)?.[0] || ITEM_PUBLISHED_TIME.exec(detail)?.[0]?.trim());
     if (checked) {
       estado = 'publicada'; evidencia = checked;
@@ -834,3 +853,4 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
 }
 
 export { MARKETPLACE };
+
