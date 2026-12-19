@@ -486,7 +486,8 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
   if (!saved) {
     saved = { identity, photoAttempt: false, productId: draft.productId, title: draft.title, price: draft.price, ready: false };
     if (Number.isSafeInteger(owner) && owner > 0 && validResumeDraft(draft)) {
-      saved.resume = { key: resumeData(draft, owner), draft, owner, epoch: await page.evaluate(() => performance.timeOrigin) };
+      saved.resume = { key: resumeData(draft, owner), draft, owner, epoch: await page.evaluate(() => performance.timeOrigin),
+        uploadHashes: files.map(f => f.hash) };
     }
     memory.set(page, saved);
   }
@@ -732,6 +733,17 @@ async function buttonNames(page) {
   return (await page.getByRole('button').filter({ visible: true }).evaluateAll(els => els.map(e => (e.innerText || e.getAttribute('aria-label') || '').trim().split('\n')[0]).filter(Boolean)).catch(() => [])).slice(0, 25);
 }
 
+// Solo fichas íntegras verificadas del mismo negocio. No inferir identidad por
+// título/precio ni deducir qué archivos quedaron tras un recorte manual.
+const DUPLICATE_WINDOW_MS = 72 * 60 * 60 * 1000;
+function fingerprintMarketplace(saved, owner, city) {
+  const d = saved.resume?.draft, hashes = saved.resume?.uploadHashes;
+  if (!d || !Number.isSafeInteger(owner) || owner < 1 || saved.resume.owner !== owner ||
+      !Array.isArray(hashes) || hashes.length !== saved.photoCount || !hashes.every(h => /^[0-9a-f]{64}$/.test(h))) return null;
+  const data = [owner, d.productId, d.title, d.price, city, d.condition, saved.resume.category, d.description, hashes];
+  return 'ficha:' + createHash('sha256').update(JSON.stringify(data)).digest('hex');
+}
+
 export async function publishMarketplaceDraft(page, expected, { accepts = isMarketplaceForm, alive = () => true, ledger, now = () => new Date().toISOString(), waitMs = 25_000, fixtureOrigin, owner } = {}) {
   const base = { ready: false, published: false };
   const out = (step, reason, extra = {}) => ({ ...base, step, reason, ...extra });
@@ -758,7 +770,7 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
 
   // Si la ficha recibió una evidencia completa, también se exige al reutilizarla
   // con una aprobación posterior; el contador solo no detecta un reemplazo.
-  let photoCount = saved.photoCount;
+  let photoCount = saved.photoCount, galeriaCompleta = false;
   if (expected.continuidad !== undefined && (!saved.resume?.proof || saved.resume.owner !== owner)) return out('ficha', 'No pude comprobar el borrador abierto. No pulsé nada.');
   if (saved.resume?.proof) {
     const original = saved.resume.proof;
@@ -769,6 +781,7 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
           signedSnapshot && esRecorteVerificado(original, current)) || !accepts(page.url()) || !alive()) return out('ficha',
       'La ficha o sus fotos cambiaron después de verificarlas. No pulsé Siguiente ni Publicar.');
     photoCount = current.count;
+    galeriaCompleta = current.count === saved.photoCount && current.proof === original.proof;
   }
   const confirmedPhotos = await verifyMarketplacePhotos(page, photoCount, () => accepts(page.url()) && alive(), { waitMs: 1800 });
   if (!confirmedPhotos.ready) return out(confirmedPhotos.step, confirmedPhotos.reason + ' No pulsé Siguiente ni Publicar.');
@@ -776,6 +789,20 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
   const expectedCity = cityKey(expected.city);
   const failCity = () => out('ubicacion', 'No pude comprobar que la ciudad seleccionada coincida exactamente con la del plan aprobado. No publiqué.');
   const sigue = () => accepts(page.url()) && alive();
+  const fichaKey = galeriaCompleta && expectedCity ? fingerprintMarketplace(saved, owner, expectedCity) : null;
+  if (fichaKey) {
+    let reciente;
+    try { reciente = ledger.get(fichaKey); }
+    catch { return out('registro_no_disponible', 'No puedo comprobar publicaciones anteriores. No pulsé Publicar.'); }
+    const age = Date.parse(now()) - Date.parse(reciente?.at);
+    if (age >= 0 && age < DUPLICATE_WINDOW_MS && ['intentando', 'incierto', 'publicada', 'en_revision'].includes(reciente.estado)) {
+      const known = reciente.estado === 'publicada' || reciente.estado === 'en_revision';
+      const reason = known
+        ? 'Esta misma ficha del catálogo ya se envió recientemente. Revisa la publicación anterior en Mis anuncios' + (reciente.url ? ' (' + reciente.url + ')' : '') + '.'
+        : 'Ya hubo un intento reciente con esta misma ficha y no tengo una confirmación fiable. Revisa Mis anuncios antes de volver a intentarlo.';
+      return out('duplicado_reciente', reason, { repetido: true, estado: 'duplicado_reciente' });
+    }
+  }
   if (!expectedCity || !await selectMarketplaceCity(page, expectedCity, expected.city, sigue).catch(() => false)) return failCity();
 
   let clickedPublish = false;
@@ -790,7 +817,11 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
       if (!await verifiedMarketplaceCity(page, expectedCity, paso > 0).catch(() => false) || !sigue()) return failCity();
       // Anotar ANTES de pulsar: si algo falla después, jamás se repite.
       baseline = await bodyText(page);
-      try { ledger.set(key, { estado: 'intentando', at: now() }); }
+      try {
+        const reservation = { estado: 'intentando', at: now() };
+        if (fichaKey) ledger.set(fichaKey, reservation);
+        ledger.set(key, reservation);
+      }
       catch { return out('registro_no_disponible', 'No pude guardar el intento para evitar duplicados. No pulsé Publicar.'); }
       await pub.loc.click({ timeout: 4000 }).catch(() => {});
       clickedPublish = true;
@@ -811,7 +842,7 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
   let estado = 'incierto', evidencia = '', errorVisto = '';
   const guardarResultado = (value) => {
     // La reserva ya quedó guardada antes del clic; si falla esta actualización, no se pierde.
-    try { ledger.set(key, value); } catch {}
+    try { ledger.set(key, value); if (fichaKey) ledger.set(fichaKey, value); } catch {}
   };
   while (Date.now() < deadline) {
     await new Promise(r => setTimeout(r, 700));
