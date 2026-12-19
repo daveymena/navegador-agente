@@ -132,7 +132,8 @@ async function ventasBridge(req, res, pathname) {
         ? process.env.VENTASPRO_MARKETPLACE_TEST_URL : null;
       const accepts = prueba ? (u => u.split('?')[0] === prueba.split('?')[0]) : isMarketplaceForm;
       const result = await browser.run(async () => inspectMarketplaceDraft(browser.page, grant.command.draft, grant.command.files, {
-        accepts, owner: grant.sub, alive: () => state.mode === 'agent' && !res.destroyed,
+        accepts, owner: grant.sub, conservarFotosAbiertas: grant.command.conservarFotosAbiertas === true,
+        alive: () => state.mode === 'agent' && !res.destroyed,
       }));
       return json(res, 200, { result });
     } finally { ventasActionRunning = false; queueMicrotask(worker); }
@@ -213,7 +214,7 @@ async function ventasBridge(req, res, pathname) {
         ? process.env.VENTASPRO_MARKETPLACE_TEST_URL : null;
       const accepts = prueba ? (u => u.split('?')[0] === prueba.split('?')[0]) : isMarketplaceForm;
       const result = await browser.run(async () => publishMarketplaceDraft(await browser.prepare(), cmd, {
-        accepts, alive: () => state.mode === 'agent', ledger: marketplaceLedger,
+        accepts, owner: grant.sub, alive: () => state.mode === 'agent', ledger: marketplaceLedger,
         fixtureOrigin: prueba ? new URL(prueba).origin : undefined,
       }));
       syncBrowserState();
@@ -1680,3 +1681,4 @@ process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('unhandledRejection', error => console.error('Promesa rechazada:', error?.message || error));
 
 export { server, browser, config, state };
+
