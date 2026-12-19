@@ -435,6 +435,54 @@ export async function inspectMarketplaceDraft(page, draft, count, {
     ...(conservarFotosAbiertas ? { continuidad: current.proof } : {}) };
 }
 
+/** Same native tab/tenant only; no navigation, uploads, save or publish.
+ * Replaces the fingerprint only after the live inputs and entire gallery agree.
+ */
+export async function editMarketplaceDraft(page, draft, count, changes, {
+  accepts = isMarketplaceForm, alive = () => true, owner,
+} = {}) {
+  const blocked = { state: 'blocked', published: false };
+  if (!changes || typeof changes !== 'object' || Array.isArray(changes)) return blocked;
+  if (Object.keys(changes).some(k => k !== 'price' && k !== 'description')) {
+    return { state: 'unsupported_edit', published: false };
+  }
+  const next = { ...draft, ...changes };
+  if (!validResumeDraft(next)) return blocked;
+  const stillHere = () => page && !page.isClosed() && accepts(page.url()) && alive();
+  const prior = await inspectMarketplaceDraft(page, draft, count, { accepts, alive, owner }).catch(() => null);
+  const saved = page && memory.get(page);
+  if (prior?.state !== 'ready' || !saved?.resume?.proof || !stillHere()) return blocked;
+  const unchanged = next.price === draft.price && next.description === draft.description;
+  if (!unchanged) {
+    const price = await textField(page, L.price);
+    const description = await textField(page, L.description);
+    if (!price || !description || !stillHere()) return blocked;
+    // If React or Facebook interrupts a write, the old receipt stays unusable.
+    const replace = async (loc, before, after, equal = (a,b) => a === b) => {
+      if (!stillHere() || !await loc.isEditable() || !equal(await valueOf(loc), before)) return false;
+      await loc.fill(after, { timeout: TIME });
+      return verifyWait(() => valueOf(loc), current => equal(current, after));
+    };
+    saved.ready = false;
+    try {
+      if (next.price !== draft.price &&
+          (!stillHere() || !await replace(price, String(draft.price), String(next.price), (a,b) => a.replace(/[^0-9]/g, '') === b))) return blocked;
+      if (next.description !== draft.description &&
+          (!stillHere() || !await replace(description, draft.description, next.description))) return blocked;
+      const current = await firmaVerificada(page, next, count, saved.resume.category, saved.resume.anteriores);
+      if (!current || current.proof !== saved.resume.proof.proof || !stillHere()) return blocked;
+      const identity = JSON.parse(saved.identity);
+      identity[2] = next.price;
+      identity[3] = next.description;
+      saved.identity = JSON.stringify(identity);
+      saved.price = next.price;
+      saved.resume = { ...saved.resume, draft: next, key: resumeData(next, owner), proof: current };
+      saved.ready = true;
+    } catch { return blocked; }
+  }
+  return { state: 'ready', changed: !unchanged, published: false, files: count, price: next.price, description: next.description, categoria: saved.resume.category };
+}
+
 async function guardarContinuidad(page, saved, draft, catInfo) {
   if (!saved.resume) return;
   saved.resume.category = normalize(catInfo.chosen || draft.category.at(-1));
