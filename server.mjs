@@ -16,6 +16,7 @@ import { demoFields, demoValues, demoControls, demoEvidence, validatePlan } from
 import { prepareMarketplaceDraft, inspectMarketplaceDraft, editMarketplaceDraft, publishMarketplaceDraft, openMarketplaceForm, isMarketplaceForm, MARKETPLACE, cityKey } from './marketplace-draft.mjs';
 import { crearVerificadorVentas, ventasOrigins, VENTAS_SESSION_MS } from './ventaspro-bridge.mjs';
 import { guardarRespaldoMarketplace, leerRespaldoMarketplace } from './marketplace-draft-backup.mjs';
+import { elegirPestanaRed, etiquetaDePestana, redesDePestana } from './monitor-red-tabs.mjs';
 import { accionDesdeComando, motivoDeRiesgo, REGLA_SIN_CONFIRMAR } from './atlas-control.mjs';
 import { prepararVistaPreviaSocial, validarVistaPreviaSocial, publishSocialPost, abrirInicioDeSesion, validarPedidoSocial, detectarSesiones, origenDePruebaSocial, urlDeAcceso, REDES_ACCESO } from './social-publish.mjs';
 
@@ -23,7 +24,8 @@ function nombrePestana(url) {
   try {
     const u = new URL(url);
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return 'Pestaña nueva';
-    if (u.origin === 'https://www.instagram.com' || u.origin === 'https://instagram.com') return 'Instagram';
+    const etiqueta = etiquetaDePestana(url);
+    if (etiqueta) return etiqueta;
     if (isMarketplaceForm(url) || /^(www\.|m\.)?facebook\.com$/.test(u.hostname) && /^\/marketplace(?:\/|$)/.test(u.pathname)) return 'Marketplace';
     return u.hostname.slice(0, 120);
   } catch { return 'Pestaña nueva'; }
@@ -36,6 +38,7 @@ const ventasSessions = new Map();
 let ventasActionRunning = false;
 const marketplaceBackupsEnabled = process.env.VENTASPRO_MARKETPLACE_BACKUP === '1';
 const marketplaceBackupsInTab = new WeakMap();
+const marketplaceTasksInTab = new WeakMap();
 
 const ventasNavigationOrigins = new Set([
   'https://facebook.com', 'https://www.facebook.com', 'https://m.facebook.com',
@@ -108,18 +111,23 @@ async function ventasBridge(req, res, pathname) {
       actual.hash = '';
       // Sesión por red: cookies del perfil y, si la pestaña está en esa red, la pantalla. No se exportan valores.
       const sesiones = await detectarSesiones(browser);
+      const fichaPorId = new Map();
+      for (const [page, id] of browser.pageIds ?? []) {
+        const productoId = marketplaceTasksInTab.get(page);
+        if (productoId && isMarketplaceForm(page.url())) fichaPorId.set(id, productoId);
+      }
       const accesoFacebook = sesiones.facebook;
       if (browser.activeId !== pestañaCapturada) return fail(res, 409, 'La pestaña cambió durante la captura.');
       return json(res, 200, { ok: true, control: estadoControl(), imagen: img.toString('base64'), url: actual.href,
         titulo: browser.state.title || '', conectado: accesoFacebook === 'sesion_detectada', accesoFacebook,
         accesoInstagram: sesiones.instagram, accesoTikTok: sesiones.tiktok, accesoTelegram: sesiones.telegram,
-        motor: 'navegador_agente', puedeAbrirVistaMarketplace: isMarketplaceForm(actual.href), tabs: browser.tabList().map(({ id, url, active }) => ({ id, sitio: nombrePestana(url), active })) });
+        motor: 'navegador_agente', redesDePestana, puedeAbrirVistaMarketplace: isMarketplaceForm(actual.href), tabs: browser.tabList().map(({ id, url, active }) => ({ id, sitio: nombrePestana(url), active, ...(fichaPorId.has(id) ? { productoId: fichaPorId.get(id) } : {}) })) });
     }
     if (cmd?.accion !== 'entrada') return fail(res, 400, 'Acción no admitida.');
     if (state.mode !== 'manual' || ventasActionRunning || state.activeTaskId) return fail(res, 409, 'Toma el control manual primero; espera si hay un paso en curso.');
     const { tipo } = cmd;
     const kinds = { click:'click', mover:'move', type:'type', key:'press', scroll:'scroll', atras:'back', adelante:'forward', recargar:'reload' };
-    if (!['ir', 'abrir_instagram', 'abrir_marketplace_vista', 'cambiar_tab'].includes(tipo) && !Object.hasOwn(kinds,tipo)) return fail(res, 400, 'Control no admitido en el panel.');
+    if (!['ir', 'abrir_instagram', 'abrir_red', 'abrir_marketplace_vista', 'cambiar_tab'].includes(tipo) && !Object.hasOwn(kinds,tipo)) return fail(res, 400, 'Control no admitido en el panel.');
     ventasActionRunning = true;
     try {
       await startBrowser();
@@ -129,10 +137,14 @@ async function ventasBridge(req, res, pathname) {
           return fail(res, 409, 'La ficha abierta cambió. No abrí otra pestaña.');
         if (browser.tabList().length >= 20) return fail(res, 409, 'El monitor tiene demasiadas pestañas abiertas. No moví la ficha.');
         await browser.act({ type: 'tab', op: 'new', url: MARKETPLACE });
-      } else if (tipo === 'abrir_instagram') {
-        const instagram = browser.tabList().find(tab => nombrePestana(tab.url) === 'Instagram');
-        if (instagram) await browser.act({ type: 'tab', op: 'switch', id: instagram.id });
-        else await browser.act({ type: 'tab', op: 'new', url: 'https://www.instagram.com/' });
+      } else if (tipo === 'abrir_instagram' || tipo === 'abrir_red') {
+        if (typeof cmd.tabId !== 'string' || cmd.tabId !== browser.activeId)
+          return fail(res, 409, 'Actualiza el monitor antes de cambiar de pestaña.');
+        const destino = elegirPestanaRed(tipo === 'abrir_instagram' ? 'instagram' : cmd.texto, browser.tabList());
+        if (destino.estado === 'red_invalida') return fail(res, 400, 'Red no disponible en el monitor.');
+        if (destino.estado === 'varias_pestanas') return json(res, 409, { ok: false, code: 'elegir_pestana' });
+        if (destino.estado === 'limite') return fail(res, 409, 'El monitor tiene demasiadas pestañas abiertas.');
+        if (destino.estado === 'accion') await browser.act(destino.accion);
       } else if (tipo === 'cambiar_tab') {
         if (typeof cmd.texto !== 'string' || !browser.tabList().some(tab => tab.id === cmd.texto)) return fail(res, 400, 'La pestaña seleccionada no está disponible.');
         await browser.act({ type: 'tab', op: 'switch', id: cmd.texto });
@@ -178,7 +190,10 @@ async function ventasBridge(req, res, pathname) {
         const opened = await openMarketplaceForm(page, { target: prueba || MARKETPLACE, accepts, alive });
         if (!opened.ok) { const { ok, ...r } = opened; return r; }
         const r = await prepareMarketplaceDraft(page, respaldo.draft, respaldo.files, { accepts, alive, owner: grant.sub });
-        if (r.ready) marketplaceBackupsInTab.set(page, cmd.backupId);
+        if (r.ready) {
+          marketplaceBackupsInTab.set(page, cmd.backupId);
+          marketplaceTasksInTab.set(page, respaldo.draft.productId);
+        }
         return r;
       });
       syncBrowserState();
@@ -280,21 +295,27 @@ async function ventasBridge(req, res, pathname) {
       const prueba = process.env.NODE_ENV !== 'production' && /^http:\/\/(?:127\.0\.0\.1|localhost):\d{2,5}\/[^\s]*$/.test(process.env.VENTASPRO_MARKETPLACE_TEST_URL || '')
         ? process.env.VENTASPRO_MARKETPLACE_TEST_URL : null;
       const accepts = prueba ? (u => u.split('?')[0] === prueba.split('?')[0]) : isMarketplaceForm;
+      let preparadaEn;
       const result = await browser.run(async () => {
         if (input.resumeOnly === true) {
           const page = browser.page;
           if (!page || page.isClosed()) return { ready: false, published: false, step: 'reanudar_formulario', reason: 'La pestaña original no está abierta. No abrí otra.' };
-          return prepareMarketplaceDraft(page, draft, files, { accepts, alive, owner: grant.sub, resumeOnly: true });
+          const r = await prepareMarketplaceDraft(page, draft, files, { accepts, alive, owner: grant.sub, resumeOnly: true });
+          if (r.ready) preparadaEn = page;
+          return r;
         }
         const page = await browser.prepare();
         const opened = await openMarketplaceForm(page, { target: prueba || MARKETPLACE, accepts, alive });
         if (!opened.ok) { const { ok, ...r } = opened; return r; }
-        return prepareMarketplaceDraft(page, draft, files, { accepts, alive, owner: grant.sub });
+        const r = await prepareMarketplaceDraft(page, draft, files, { accepts, alive, owner: grant.sub });
+        if (r.ready) preparadaEn = page;
+        return r;
       });
+      if (result.ready && result.published === false && preparadaEn) marketplaceTasksInTab.set(preparadaEn, draft.productId);
       if (marketplaceBackupsEnabled && result.ready && result.published === false) {
         const backupId = await guardarRespaldoMarketplace(config.dataDir, grant.sub, draft, files);
         if (backupId) {
-          marketplaceBackupsInTab.set(browser.page, backupId);
+          if (preparadaEn) marketplaceBackupsInTab.set(preparadaEn, backupId);
           result.backupId = backupId;
         }
       }
