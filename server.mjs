@@ -13,7 +13,7 @@ import { compactMemory, memoryForPrompt, looksLikeFollowUp, resumePausedTask, re
 import { normalizeAction, ActionError } from './actions.mjs';
 import { demoFields, demoValues, demoControls, demoEvidence, validatePlan } from './planner-lab.mjs';
 
-import { prepareMarketplaceDraft, inspectMarketplaceDraft, publishMarketplaceDraft, openMarketplaceForm, isMarketplaceForm, MARKETPLACE, cityKey } from './marketplace-draft.mjs';
+import { prepareMarketplaceDraft, inspectMarketplaceDraft, editMarketplaceDraft, publishMarketplaceDraft, openMarketplaceForm, isMarketplaceForm, MARKETPLACE, cityKey } from './marketplace-draft.mjs';
 import { crearVerificadorVentas, ventasOrigins, VENTAS_SESSION_MS } from './ventaspro-bridge.mjs';
 import { accionDesdeComando, motivoDeRiesgo, REGLA_SIN_CONFIRMAR } from './atlas-control.mjs';
 import { prepararVistaPreviaSocial, validarVistaPreviaSocial, publishSocialPost, abrirInicioDeSesion, validarPedidoSocial, detectarSesiones, origenDePruebaSocial, urlDeAcceso, REDES_ACCESO } from './social-publish.mjs';
@@ -146,6 +146,27 @@ async function ventasBridge(req, res, pathname) {
     finally { ventasActionRunning = false; queueMicrotask(worker); }
   }
 
+  if (pathname === '/api/ventaspro/marketplace-draft-edit' && !req.headers.origin) {
+    const input = await readBody(req, 8192);
+    const grant = grantDelNegocio(verificarVentas(input?.ticket, 'marketplace-draft-edit'));
+    if (!grant || !grant.command || !Number.isSafeInteger(grant.command.files)) return fail(res, 401, 'Acceso de Atlas no disponible.');
+    if (ventasActionRunning || state.mode !== 'agent' || state.activeTaskId) return fail(res, 409, 'El navegador está en control manual o ejecutando otra tarea.');
+    ventasActionRunning = true;
+    try {
+      const prueba = process.env.NODE_ENV !== 'production' && /^http:\/\/(?:127\.0\.0\.1|localhost):\d{2,5}\/[^\s]*$/.test(process.env.VENTASPRO_MARKETPLACE_TEST_URL || '')
+        ? process.env.VENTASPRO_MARKETPLACE_TEST_URL : null;
+      const accepts = prueba ? (u => u.split('?')[0] === prueba.split('?')[0]) : isMarketplaceForm;
+      const { draft, files, changes } = grant.command;
+      const result = await browser.run(async () => editMarketplaceDraft(browser.page, draft, files, changes, {
+        accepts, owner: grant.sub, alive: () => state.mode === 'agent' && !res.destroyed,
+      }));
+      if (result.state === 'ready') {
+        syncBrowserState();
+        await captureFrame();
+      }
+      return json(res, 200, { result });
+    } finally { ventasActionRunning = false; queueMicrotask(worker); }
+  }
   if (pathname === '/api/ventaspro/marketplace-draft-state' && !req.headers.origin) {
     const input = await readBody(req, 8192);
     const grant = grantDelNegocio(verificarVentas(input?.ticket, 'marketplace-draft-state'));
@@ -157,7 +178,8 @@ async function ventasBridge(req, res, pathname) {
         ? process.env.VENTASPRO_MARKETPLACE_TEST_URL : null;
       const accepts = prueba ? (u => u.split('?')[0] === prueba.split('?')[0]) : isMarketplaceForm;
       const result = await browser.run(async () => inspectMarketplaceDraft(browser.page, grant.command.draft, grant.command.files, {
-        accepts, owner: grant.sub, alive: () => state.mode === 'agent' && !res.destroyed,
+        accepts, owner: grant.sub, conservarFotosAbiertas: grant.command.conservarFotosAbiertas === true,
+        alive: () => state.mode === 'agent' && !res.destroyed,
       }));
       return json(res, 200, { result });
     } finally { ventasActionRunning = false; queueMicrotask(worker); }
@@ -238,7 +260,7 @@ async function ventasBridge(req, res, pathname) {
         ? process.env.VENTASPRO_MARKETPLACE_TEST_URL : null;
       const accepts = prueba ? (u => u.split('?')[0] === prueba.split('?')[0]) : isMarketplaceForm;
       const result = await browser.run(async () => publishMarketplaceDraft(await browser.prepare(), cmd, {
-        accepts, alive: () => state.mode === 'agent', ledger: marketplaceLedger,
+        accepts, owner: grant.sub, alive: () => state.mode === 'agent', ledger: marketplaceLedger,
         fixtureOrigin: prueba ? new URL(prueba).origin : undefined,
       }));
       syncBrowserState();
@@ -1731,3 +1753,4 @@ process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('unhandledRejection', error => console.error('Promesa rechazada:', error?.message || error));
 
 export { server, browser, config, state };
+
