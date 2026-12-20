@@ -109,18 +109,23 @@ async function ventasBridge(req, res, pathname) {
       return json(res, 200, { ok: true, control: estadoControl(), imagen: img.toString('base64'), url: actual.href,
         titulo: browser.state.title || '', conectado: accesoFacebook === 'sesion_detectada', accesoFacebook,
         accesoInstagram: sesiones.instagram, accesoTikTok: sesiones.tiktok, accesoTelegram: sesiones.telegram,
-        motor: 'navegador_agente', tabs: browser.tabList().map(({ id, url, active }) => ({ id, sitio: nombrePestana(url), active })) });
+        motor: 'navegador_agente', puedeAbrirVistaMarketplace: isMarketplaceForm(actual.href), tabs: browser.tabList().map(({ id, url, active }) => ({ id, sitio: nombrePestana(url), active })) });
     }
     if (cmd?.accion !== 'entrada') return fail(res, 400, 'Acción no admitida.');
     if (state.mode !== 'manual' || ventasActionRunning || state.activeTaskId) return fail(res, 409, 'Toma el control manual primero; espera si hay un paso en curso.');
     const { tipo } = cmd;
     const kinds = { click:'click', mover:'move', type:'type', key:'press', scroll:'scroll', atras:'back', adelante:'forward', recargar:'reload' };
-    if (!['ir', 'abrir_instagram', 'cambiar_tab'].includes(tipo) && !Object.hasOwn(kinds,tipo)) return fail(res, 400, 'Control no admitido en el panel.');
+    if (!['ir', 'abrir_instagram', 'abrir_marketplace_vista', 'cambiar_tab'].includes(tipo) && !Object.hasOwn(kinds,tipo)) return fail(res, 400, 'Control no admitido en el panel.');
     ventasActionRunning = true;
     try {
       await startBrowser();
       if (cmd.tabId != null && cmd.tabId !== browser.activeId) return fail(res, 409, 'La pestaña activa cambió. Actualiza el monitor antes de continuar.');
-      if (tipo === 'abrir_instagram') {
+      if (tipo === 'abrir_marketplace_vista') {
+        if (typeof cmd.tabId !== 'string' || cmd.tabId !== browser.activeId || !isMarketplaceForm(browser.page.url()))
+          return fail(res, 409, 'La ficha abierta cambió. No abrí otra pestaña.');
+        if (browser.tabList().length >= 20) return fail(res, 409, 'El monitor tiene demasiadas pestañas abiertas. No moví la ficha.');
+        await browser.act({ type: 'tab', op: 'new', url: MARKETPLACE });
+      } else if (tipo === 'abrir_instagram') {
         const instagram = browser.tabList().find(tab => nombrePestana(tab.url) === 'Instagram');
         if (instagram) await browser.act({ type: 'tab', op: 'switch', id: instagram.id });
         else await browser.act({ type: 'tab', op: 'new', url: 'https://www.instagram.com/' });
