@@ -16,7 +16,7 @@ import { demoFields, demoValues, demoControls, demoEvidence, validatePlan } from
 import { prepareMarketplaceDraft, inspectMarketplaceDraft, publishMarketplaceDraft, openMarketplaceForm, isMarketplaceForm, MARKETPLACE, cityKey } from './marketplace-draft.mjs';
 import { crearVerificadorVentas, ventasOrigins, VENTAS_SESSION_MS } from './ventaspro-bridge.mjs';
 import { accionDesdeComando, motivoDeRiesgo, REGLA_SIN_CONFIRMAR } from './atlas-control.mjs';
-import { publishSocialPost, abrirInicioDeSesion, validarPedidoSocial, detectarSesiones, origenDePruebaSocial, urlDeAcceso, REDES_ACCESO } from './social-publish.mjs';
+import { prepararVistaPreviaSocial, validarVistaPreviaSocial, publishSocialPost, abrirInicioDeSesion, validarPedidoSocial, detectarSesiones, origenDePruebaSocial, urlDeAcceso, REDES_ACCESO } from './social-publish.mjs';
 
 function nombrePestana(url) {
   try {
@@ -239,6 +239,32 @@ async function ventasBridge(req, res, pathname) {
       syncBrowserState();
       await captureFrame();
       return json(res, 200, { ok: result.published === true, result });
+    } finally { ventasActionRunning = false; queueMicrotask(worker); }
+  }
+  if (pathname === '/api/ventaspro/social-preview' && !req.headers.origin) {
+    const input = await readBody(req, 32_768);
+    const grant = grantDelNegocio(verificarVentas(input?.ticket, 'social-preview'));
+    if (!grant) return fail(res, 401, 'Acceso de Atlas no disponible.');
+    const prueba = origenDePruebaSocial();
+    const pedido = validarVistaPreviaSocial(grant.command, { allowHttpOrigin: prueba });
+    if (!pedido.ok) return fail(res, 400, pedido.error);
+    if (ventasActionRunning || state.mode !== 'agent' || state.activeTaskId) {
+      return json(res, 409, { error: 'El navegador está en control manual o ejecutando otra tarea.', codigo: 'ocupado' });
+    }
+    ventasActionRunning = true;
+    try {
+      await startBrowser();
+      if (browser.tabList().length >= 20) return fail(res, 409, 'El monitor tiene demasiadas pestañas abiertas. No moví los borradores.');
+      await browser.act({ type: 'tab', op: 'new' });
+      const page = browser.page;
+      const tabId = browser.activeId;
+      const live = () => browser.activeId === tabId && state.mode === 'agent' && !res.destroyed;
+      const result = await browser.run(async () => prepararVistaPreviaSocial(page, pedido.command, {
+        allowHttpOrigin: prueba, live, targetFor: network => prueba ? prueba + '/' + network : null,
+      }));
+      syncBrowserState();
+      await captureFrame();
+      return json(res, 200, { result, tabId });
     } finally { ventasActionRunning = false; queueMicrotask(worker); }
   }
   if (pathname === '/api/ventaspro/social-publish' && !req.headers.origin) {
