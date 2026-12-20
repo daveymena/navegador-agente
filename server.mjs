@@ -252,7 +252,8 @@ async function ventasBridge(req, res, pathname) {
       return json(res, 200, { result });
     } finally { ventasActionRunning = false; queueMicrotask(worker); }
   }
-  if (pathname === '/api/ventaspro/marketplace-draft' && !req.headers.origin) {
+  if (['/api/ventaspro/marketplace-draft', '/api/ventaspro/marketplace-draft-new-preview'].includes(pathname) && !req.headers.origin) {
+    const nuevaVistaSolicitada = pathname === '/api/ventaspro/marketplace-draft-new-preview';
     const ticket = /^Bearer (\S+)$/.exec(req.headers.authorization || '')?.[1];
     const grant = grantDelNegocio(verificarVentas(ticket, 'marketplace-draft'));
     if (!grant || !/^[0-9a-f]{64}$/.test(grant.digest || '')) return fail(res, 401, 'Acceso de Atlas no disponible.');
@@ -261,6 +262,9 @@ async function ventasBridge(req, res, pathname) {
     if (digest !== grant.digest) return fail(res, 400, 'La ficha no coincide con el pedido autorizado.');
     const draft = input?.draft;
     if (input?.resumeOnly !== undefined && input.resumeOnly !== true) return fail(res, 400, 'Modo de reanudación no válido.');
+    if (nuevaVistaSolicitada ? input?.newPreviewTab !== true || input.resumeOnly !== undefined : input?.newPreviewTab !== undefined) {
+      return fail(res, 400, 'Una vista nueva y una reanudación son acciones distintas.');
+    }
     if (typeof draft?.title !== 'string' || draft.title.length > 180 ||
       typeof draft?.description !== 'string' || draft.description.length > 4500 ||
       typeof draft?.condition !== 'string' || draft.condition.length > 80 ||
@@ -269,6 +273,11 @@ async function ventasBridge(req, res, pathname) {
         || draft.categoryFallbacks.some(s => typeof s !== 'string' || !s || s.length > 70))) ||
       !Array.isArray(input?.images) || input.images.length < 1 || input.images.length > 8) {
       return fail(res, 400, 'Ficha de Marketplace no válida.');
+    }
+    if (nuevaVistaSolicitada && (!Number.isSafeInteger(draft.productId) || draft.productId < 1 ||
+      !Number.isSafeInteger(draft.price) || draft.price < 1 || !draft.title.trim() ||
+      !draft.description.trim() || !draft.condition.trim() || !draft.category.length)) {
+      return fail(res, 400, 'La vista previa nueva requiere una ficha completa.');
     }
     const files = [];
     for (const image of input.images) {
@@ -296,6 +305,19 @@ async function ventasBridge(req, res, pathname) {
         ? process.env.VENTASPRO_MARKETPLACE_TEST_URL : null;
       const accepts = prueba ? (u => u.split('?')[0] === prueba.split('?')[0]) : isMarketplaceForm;
       let preparadaEn;
+      // Solo una solicitud firmada de vista previa nueva crea una pestaña. El
+      // monitor puede cambiar de modo mientras abre: no navegamos si eso pasa.
+      let nuevaId;
+      if (nuevaVistaSolicitada) {
+        if (!alive()) return fail(res, 409, 'El monitor cambió de control. No abrí la ficha.');
+        if (browser.tabList().length >= 20) return fail(res, 409, 'El monitor tiene demasiadas pestañas abiertas. No moví las fichas.');
+        const anterior = browser.activeId;
+        const creada = await browser.act({ type: 'tab', op: 'new' });
+        if (!creada.newTab?.id || creada.newTab.id === anterior || creada.newTab.url !== 'about:blank') {
+          return fail(res, 409, 'No pude identificar una pestaña nueva vacía. No llené ninguna ficha.');
+        }
+        nuevaId = creada.newTab.id;
+      }
       const result = await browser.run(async () => {
         if (input.resumeOnly === true) {
           const page = browser.page;
@@ -304,10 +326,20 @@ async function ventasBridge(req, res, pathname) {
           if (r.ready) preparadaEn = page;
           return r;
         }
-        const page = await browser.prepare();
-        const opened = await openMarketplaceForm(page, { target: prueba || MARKETPLACE, accepts, alive });
+        const page = browser.page;
+        const url = page?.url();
+        const vinculada = marketplaceTasksInTab.get(page);
+        const bloqueado = reason => ({ ready: false, published: false, step: 'formulario', reason });
+        if (!page || page.isClosed() || !alive()) return bloqueado('El navegador cambió de estado. No llené ninguna ficha.');
+        if (nuevaId ? browser.activeId !== nuevaId || url !== 'about:blank'
+          : (!accepts(url) && url !== 'about:blank' && url !== config.startUrl) || (vinculada && vinculada !== draft.productId)) {
+          return bloqueado('La pestaña activa ya tiene otro trabajo. No la moví ni llené sus campos.');
+        }
+        const tabId = browser.activeId;
+        const sigueActiva = () => alive() && browser.activeId === tabId && browser.page === page;
+        const opened = await openMarketplaceForm(page, { target: prueba || MARKETPLACE, accepts, alive: sigueActiva });
         if (!opened.ok) { const { ok, ...r } = opened; return r; }
-        const r = await prepareMarketplaceDraft(page, draft, files, { accepts, alive, owner: grant.sub });
+        const r = await prepareMarketplaceDraft(page, draft, files, { accepts, alive: sigueActiva, owner: grant.sub });
         if (r.ready) preparadaEn = page;
         return r;
       });
@@ -321,7 +353,7 @@ async function ventasBridge(req, res, pathname) {
       }
       syncBrowserState();
       await captureFrame();
-      return json(res, 200, { ok: result.ready, result });
+      return json(res, 200, { ok: result.ready, result: nuevaId ? { ...result, tabId: nuevaId } : result });
     } finally { ventasActionRunning = false; res.off('close', close); queueMicrotask(worker); }
   }
   if (pathname === '/api/ventaspro/marketplace-publish' && !req.headers.origin) {
