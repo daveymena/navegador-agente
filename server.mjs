@@ -18,6 +18,16 @@ import { crearVerificadorVentas, ventasOrigins, VENTAS_SESSION_MS } from './vent
 import { accionDesdeComando, motivoDeRiesgo, REGLA_SIN_CONFIRMAR } from './atlas-control.mjs';
 import { publishSocialPost, abrirInicioDeSesion, validarPedidoSocial, detectarSesiones, origenDePruebaSocial, urlDeAcceso, REDES_ACCESO } from './social-publish.mjs';
 
+function nombrePestana(url) {
+  try {
+    const u = new URL(url);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return 'Pestaña nueva';
+    if (u.origin === 'https://www.instagram.com' || u.origin === 'https://instagram.com') return 'Instagram';
+    if (isMarketplaceForm(url) || /^(www\.|m\.)?facebook\.com$/.test(u.hostname) && /^\/marketplace(?:\/|$)/.test(u.pathname)) return 'Marketplace';
+    return u.hostname.slice(0, 120);
+  } catch { return 'Pestaña nueva'; }
+}
+
 const config = loadConfig();
 const ventasSecret = config.ventasProEmbed ? process.env.VENTASPRO_BRIDGE_SECRET : undefined;
 const verificarVentas = crearVerificadorVentas(ventasSecret);
@@ -85,6 +95,7 @@ async function ventasBridge(req, res, pathname) {
     }
     if (cmd?.accion === 'estado') {
       await startBrowser();
+      const pestañaCapturada = browser.activeId;
       const img = await browser.screenshot({ format: 'jpeg', quality: 50 });
       if (!img) return fail(res, 503, 'Imagen no disponible.');
       const actual = new URL(browser.state.url);
@@ -94,20 +105,29 @@ async function ventasBridge(req, res, pathname) {
       // Sesión por red: cookies del perfil y, si la pestaña está en esa red, la pantalla. No se exportan valores.
       const sesiones = await detectarSesiones(browser);
       const accesoFacebook = sesiones.facebook;
+      if (browser.activeId !== pestañaCapturada) return fail(res, 409, 'La pestaña cambió durante la captura.');
       return json(res, 200, { ok: true, control: estadoControl(), imagen: img.toString('base64'), url: actual.href,
         titulo: browser.state.title || '', conectado: accesoFacebook === 'sesion_detectada', accesoFacebook,
         accesoInstagram: sesiones.instagram, accesoTikTok: sesiones.tiktok, accesoTelegram: sesiones.telegram,
-        motor: 'navegador_agente' });
+        motor: 'navegador_agente', tabs: browser.tabList().map(({ id, url, active }) => ({ id, sitio: nombrePestana(url), active })) });
     }
     if (cmd?.accion !== 'entrada') return fail(res, 400, 'Acción no admitida.');
-    if (state.mode !== 'manual' || ventasActionRunning) return fail(res, 409, 'Toma el control manual primero; espera si hay un paso en curso.');
+    if (state.mode !== 'manual' || ventasActionRunning || state.activeTaskId) return fail(res, 409, 'Toma el control manual primero; espera si hay un paso en curso.');
     const { tipo } = cmd;
     const kinds = { click:'click', mover:'move', type:'type', key:'press', scroll:'scroll', atras:'back', adelante:'forward', recargar:'reload' };
-    if (tipo !== 'ir' && !Object.hasOwn(kinds,tipo)) return fail(res, 400, 'Control no admitido en el panel.');
+    if (!['ir', 'abrir_instagram', 'cambiar_tab'].includes(tipo) && !Object.hasOwn(kinds,tipo)) return fail(res, 400, 'Control no admitido en el panel.');
     ventasActionRunning = true;
     try {
       await startBrowser();
-      if (tipo === 'ir') {
+      if (cmd.tabId != null && cmd.tabId !== browser.activeId) return fail(res, 409, 'La pestaña activa cambió. Actualiza el monitor antes de continuar.');
+      if (tipo === 'abrir_instagram') {
+        const instagram = browser.tabList().find(tab => nombrePestana(tab.url) === 'Instagram');
+        if (instagram) await browser.act({ type: 'tab', op: 'switch', id: instagram.id });
+        else await browser.act({ type: 'tab', op: 'new', url: 'https://www.instagram.com/' });
+      } else if (tipo === 'cambiar_tab') {
+        if (typeof cmd.texto !== 'string' || !browser.tabList().some(tab => tab.id === cmd.texto)) return fail(res, 400, 'La pestaña seleccionada no está disponible.');
+        await browser.act({ type: 'tab', op: 'switch', id: cmd.texto });
+      } else if (tipo === 'ir') {
         const url = new URL(String(cmd.url || ''));
         if (!ventasNavigationOrigins.has(url.origin) || url.username || url.password) return fail(res, 403, 'Sitio no habilitado en el panel.');
         await browser.navigate(url.href, { search: false });
