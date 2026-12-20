@@ -705,6 +705,51 @@ async function observar(page, command, ctx) {
   };
 }
 
+// Each adapter may prepare a compositor, but never receives a ledger or a publish callback.
+const PREVIEW_ADAPTERS = Object.freeze({
+  instagram: { media: ['image'], min: 1, max: 10, preparar: prepararInstagram },
+});
+
+export function validarVistaPreviaSocial(cmd, { allowHttpOrigin = null } = {}) {
+  const mal = (error) => ({ ok: false, error });
+  if (!cmd || typeof cmd !== 'object' || !Object.hasOwn(PREVIEW_ADAPTERS, cmd.network)) return mal('Esa red todavía no tiene vista previa en el monitor.');
+  if (['aprobacion', 'huella', 'publicar', 'confirmed'].some(k => Object.hasOwn(cmd, k))) return mal('Esta ruta solo prepara una vista previa, nunca publica.');
+  if (!Number.isSafeInteger(cmd.productId) || cmd.productId < 1) return mal('El producto no es válido.');
+  if (typeof cmd.caption !== 'string' || !cmd.caption.trim() || cmd.caption.length > 2200) return mal('El texto debe tener entre 1 y 2200 caracteres.');
+  const adapter = PREVIEW_ADAPTERS[cmd.network];
+  if (!Array.isArray(cmd.media) || cmd.media.length < adapter.min || cmd.media.length > adapter.max ||
+      cmd.media.some(m => !m || !adapter.media.includes(m.kind) || !urlDeMedioPermitida(m.url, { allowHttpOrigin }))) {
+    return mal('Instagram necesita de una a diez fotos con URL HTTPS válidas. No se aceptan videos en esta vista previa.');
+  }
+  return { ok: true, command: { network: cmd.network, productId: cmd.productId, caption: cmd.caption, media: cmd.media.map(m => ({ url: m.url, kind: m.kind })) } };
+}
+
+export async function prepararVistaPreviaSocial(page, command, { live = () => true, allowHttpOrigin = null, targetFor } = {}) {
+  const pedido = validarVistaPreviaSocial(command, { allowHttpOrigin });
+  if (!pedido.ok) return fallo('validacion', pedido.error);
+  const cmd = pedido.command;
+  try {
+    if (!live()) return fallo('pausa', 'El monitor cambió. No publiqué.');
+    const target = (allowHttpOrigin && targetFor?.(cmd.network)) || HOME_URL[cmd.network];
+    await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 20_000 });
+    if (!live()) return fallo('pausa', 'El monitor cambió. No publiqué.');
+    const acceso = await detectarSesion(page, cmd.network);
+    if (acceso !== 'sesion_detectada') return fallo(acceso === 'verificacion_pendiente' ? acceso : 'sesion_no_iniciada', 'No se confirmó la sesión de Instagram. No escribí credenciales ni publiqué.');
+    const descargados = await descargarMedios(cmd.media, { allowHttpOrigin });
+    const medios = reglaDeMedios(cmd.network, descargados);
+    if (!medios.ok) return fallo('medios', medios.reason);
+    if (!live()) return fallo('pausa', 'El monitor cambió. No publiqué.');
+    const res = await PREVIEW_ADAPTERS[cmd.network].preparar(page, cmd.caption, medios.files, live);
+    if (!res.ok) return res.result;
+    if (!live()) return fallo('pausa', 'El monitor cambió. No publiqué.');
+    return { estado: 'preparada_no_publicada', published: false, network: cmd.network, productId: cmd.productId,
+      evidencia: { textoVerificado: true, archivosEntregados: medios.files.length, identidadVisualVerificada: false },
+      detalle: 'El pie de foto se verificó en el formulario. Revisa las fotos en el monitor; no pulsé Compartir.' };
+  } catch {
+    return fallo('vista_previa', 'No se pudo confirmar el formulario de Instagram. No pulsé Compartir.');
+  }
+}
+
 export async function publishSocialPost(page, command, opts = {}) {
   const alive = opts.alive || (() => true);
   const now = opts.now || (() => new Date().toISOString());
