@@ -342,7 +342,7 @@ async function fotoYDocumento(page, expected, anteriores) {
   // que ya estaban dibujadas no prueban la identidad de los adjuntos.
   const nuevas = gallery.urls.filter(url => !anteriores.urls.includes(url));
   if (nuevas.length < expected) return null;
-  return createHash('sha256').update(JSON.stringify({ epoch: gallery.epoch, nuevas })).digest('hex');
+  return { epoch: gallery.epoch, urls: nuevas, count: expected, proof: createHash('sha256').update(JSON.stringify({ epoch: gallery.epoch, nuevas })).digest('hex') };
 }
 
 async function firmaVerificada(page, draft, count, category, anteriores) {
@@ -354,8 +354,24 @@ async function firmaVerificada(page, draft, count, category, anteriores) {
     || await valueOf(title) !== draft.title || (await valueOf(price)).replace(/[^0-9]/g, '') !== String(draft.price)
     || await valueOf(description) !== draft.description) return null;
   const body = await page.locator('body').innerText({ timeout: TIME });
-  if (PHOTO_UPLOAD_ERROR.test(body) || renderedPhotoCount(body) !== count) return null;
-  return fotoYDocumento(page, count, anteriores);
+  const actual = renderedPhotoCount(body);
+  if (PHOTO_UPLOAD_ERROR.test(body) || actual === null || actual < 1 || (count !== null && actual !== count)) return null;
+  return fotoYDocumento(page, actual, anteriores);
+}
+
+// El contador solo no autoriza cambios. Un recorte exige que cada recurso
+// visible corresponda a un adjunto conocido, en el mismo documento y orden.
+function esRecorteVerificado(original, actual) {
+  if (!actual || !original || actual.epoch !== original.epoch ||
+    actual.count >= original.count || actual.urls.length !== actual.count ||
+    original.urls.length !== original.count) return false;
+  let cursor = 0;
+  return actual.urls.every(url => {
+    const index = original.urls.indexOf(url, cursor);
+    if (index < 0) return false;
+    cursor = index + 1;
+    return true;
+  });
 }
 
 async function esFormularioVacio(page) {
@@ -389,7 +405,7 @@ async function verificaFichaParcial(page, saved, draft) {
 }
 
 export async function inspectMarketplaceDraft(page, draft, count, {
-  accepts = isMarketplaceForm, alive = () => true, owner,
+  accepts = isMarketplaceForm, alive = () => true, owner, conservarFotosAbiertas = false,
 } = {}) {
   const revisaRuta = () => page && !page.isClosed() && accepts(page.url()) && alive();
   if (!validResumeDraft(draft) || !Number.isSafeInteger(count) || count < 1 || count > 8
@@ -411,9 +427,60 @@ export async function inspectMarketplaceDraft(page, draft, count, {
     return same && revisaRuta() ? { state: 'partial' } : { state: 'blocked' };
   }
   if (!saved.ready || saved.photoCount !== count || !saved.resume.proof) return { state: 'blocked' };
-  const current = await firmaVerificada(page, draft, count, saved.resume.category, saved.resume.anteriores).catch(() => null);
-  if (!current || current !== saved.resume.proof || !revisaRuta()) return { state: 'blocked' };
-  return { state: 'ready', files: count, categoria: saved.resume.category };
+  const current = await firmaVerificada(page, draft, conservarFotosAbiertas ? null : count, saved.resume.category, saved.resume.anteriores).catch(() => null);
+  const original = saved.resume.proof;
+  if (!current || !(current.proof === original.proof && current.count === count ||
+    conservarFotosAbiertas && esRecorteVerificado(original, current)) || !revisaRuta()) return { state: 'blocked' };
+  return { state: 'ready', files: current.count, categoria: saved.resume.category,
+    ...(conservarFotosAbiertas ? { continuidad: current.proof } : {}) };
+}
+
+/** Same native tab/tenant only; no navigation, uploads, save or publish.
+ * Replaces the fingerprint only after the live inputs and entire gallery agree.
+ */
+export async function editMarketplaceDraft(page, draft, count, changes, {
+  accepts = isMarketplaceForm, alive = () => true, owner,
+} = {}) {
+  const blocked = { state: 'blocked', published: false };
+  if (!changes || typeof changes !== 'object' || Array.isArray(changes)) return blocked;
+  if (Object.keys(changes).some(k => k !== 'price' && k !== 'description')) {
+    return { state: 'unsupported_edit', published: false };
+  }
+  const next = { ...draft, ...changes };
+  if (!validResumeDraft(next)) return blocked;
+  const stillHere = () => page && !page.isClosed() && accepts(page.url()) && alive();
+  const prior = await inspectMarketplaceDraft(page, draft, count, { accepts, alive, owner }).catch(() => null);
+  const saved = page && memory.get(page);
+  if (prior?.state !== 'ready' || !saved?.resume?.proof || !stillHere()) return blocked;
+  const unchanged = next.price === draft.price && next.description === draft.description;
+  if (!unchanged) {
+    const price = await textField(page, L.price);
+    const description = await textField(page, L.description);
+    if (!price || !description || !stillHere()) return blocked;
+    // If React or Facebook interrupts a write, the old receipt stays unusable.
+    const replace = async (loc, before, after, equal = (a,b) => a === b) => {
+      if (!stillHere() || !await loc.isEditable() || !equal(await valueOf(loc), before)) return false;
+      await loc.fill(after, { timeout: TIME });
+      return verifyWait(() => valueOf(loc), current => equal(current, after));
+    };
+    saved.ready = false;
+    try {
+      if (next.price !== draft.price &&
+          (!stillHere() || !await replace(price, String(draft.price), String(next.price), (a,b) => a.replace(/[^0-9]/g, '') === b))) return blocked;
+      if (next.description !== draft.description &&
+          (!stillHere() || !await replace(description, draft.description, next.description))) return blocked;
+      const current = await firmaVerificada(page, next, count, saved.resume.category, saved.resume.anteriores);
+      if (!current || current.proof !== saved.resume.proof.proof || !stillHere()) return blocked;
+      const identity = JSON.parse(saved.identity);
+      identity[2] = next.price;
+      identity[3] = next.description;
+      saved.identity = JSON.stringify(identity);
+      saved.price = next.price;
+      saved.resume = { ...saved.resume, draft: next, key: resumeData(next, owner), proof: current };
+      saved.ready = true;
+    } catch { return blocked; }
+  }
+  return { state: 'ready', changed: !unchanged, published: false, files: count, price: next.price, description: next.description, categoria: saved.resume.category };
 }
 
 async function guardarContinuidad(page, saved, draft, catInfo) {
@@ -713,7 +780,7 @@ async function buttonNames(page) {
   return (await page.getByRole('button').filter({ visible: true }).evaluateAll(els => els.map(e => (e.innerText || e.getAttribute('aria-label') || '').trim().split('\n')[0]).filter(Boolean)).catch(() => [])).slice(0, 25);
 }
 
-export async function publishMarketplaceDraft(page, expected, { accepts = isMarketplaceForm, alive = () => true, ledger, now = () => new Date().toISOString(), waitMs = 25_000, fixtureOrigin } = {}) {
+export async function publishMarketplaceDraft(page, expected, { accepts = isMarketplaceForm, alive = () => true, ledger, now = () => new Date().toISOString(), waitMs = 25_000, fixtureOrigin, owner } = {}) {
   const base = { ready: false, published: false };
   const out = (step, reason, extra = {}) => ({ ...base, step, reason, ...extra });
   if (!ledger || !expected || !Number.isSafeInteger(expected.productId) || !expected.aprobacion || !/^[\w.:-]{6,120}$/.test(String(expected.aprobacion))) {
@@ -739,12 +806,19 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
 
   // Si la ficha recibió una evidencia completa, también se exige al reutilizarla
   // con una aprobación posterior; el contador solo no detecta un reemplazo.
+  let photoCount = saved.photoCount;
+  if (expected.continuidad !== undefined && (!saved.resume?.proof || saved.resume.owner !== owner)) return out('ficha', 'No pude comprobar el borrador abierto. No pulsé nada.');
   if (saved.resume?.proof) {
-    const current = await firmaVerificada(page, saved.resume.draft, saved.photoCount, saved.resume.category, saved.resume.anteriores).catch(() => null);
-    if (current !== saved.resume.proof || !accepts(page.url()) || !alive()) return out('ficha',
+    const original = saved.resume.proof;
+    const signedSnapshot = typeof expected.continuidad === 'string' && /^[0-9a-f]{64}$/.test(expected.continuidad);
+    const current = await firmaVerificada(page, saved.resume.draft, signedSnapshot ? null : saved.photoCount, saved.resume.category, saved.resume.anteriores).catch(() => null);
+    if (!current || (expected.continuidad !== undefined && (!signedSnapshot || current.proof !== expected.continuidad)) ||
+        !(current.proof === original.proof && current.count === saved.photoCount ||
+          signedSnapshot && esRecorteVerificado(original, current)) || !accepts(page.url()) || !alive()) return out('ficha',
       'La ficha o sus fotos cambiaron después de verificarlas. No pulsé Siguiente ni Publicar.');
+    photoCount = current.count;
   }
-  const confirmedPhotos = await verifyMarketplacePhotos(page, saved.photoCount, () => accepts(page.url()) && alive(), { waitMs: 1800 });
+  const confirmedPhotos = await verifyMarketplacePhotos(page, photoCount, () => accepts(page.url()) && alive(), { waitMs: 1800 });
   if (!confirmedPhotos.ready) return out(confirmedPhotos.step, confirmedPhotos.reason + ' No pulsé Siguiente ni Publicar.');
 
   const expectedCity = cityKey(expected.city);
@@ -834,3 +908,4 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
 }
 
 export { MARKETPLACE };
+

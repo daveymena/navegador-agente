@@ -5,7 +5,7 @@ import { chromium } from 'playwright';
 import { paginaInstagram, paginaTikTok, paginaTelegram, paginaTelegramLista, paginaLogin } from './fixtures/social-pages.mjs';
 import {
   huellaSocial, validarPedidoSocial, clasificarAcceso, destinoTelegram, origenDePruebaSocial,
-  urlDeMedioPermitida, descargarMedios, publishSocialPost,
+  urlDeMedioPermitida, descargarMedios, publishSocialPost, prepararVistaPreviaSocial, validarVistaPreviaSocial,
 } from '../social-publish.mjs';
 
 const jpg = Buffer.from('/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=', 'base64');
@@ -239,4 +239,32 @@ test('Telegram: chat abierto, canal por t.me, y sin destino no envía', { skip }
     assert.equal(r.reason, 'destino_no_indicado', JSON.stringify(r));
     assert.equal(await vacio.evaluate(() => window.sends), 0);
   } finally { await vacio.close(); }
+});
+
+test('vista previa separada: no admite aprobación ni redes sin adaptador', () => {
+  const cmd = { network: 'instagram', productId: 8, caption, media: [{ url: origen + '/media/oso.jpg', kind: 'image' }] };
+  assert.equal(validarVistaPreviaSocial(cmd, { allowHttpOrigin: origen }).ok, true);
+  for (const override of [{ aprobacion: 'plan-abc123' }, { publicar: true }, { network: 'telegram' }, { media: [{ url: 'https://example.com/f.mp4', kind: 'video' }] }]) {
+    assert.equal(validarVistaPreviaSocial({ ...cmd, ...override }, { allowHttpOrigin: origen }).ok, false);
+  }
+});
+
+test('prepara y corrige foto/texto en otra pestaña sin pulsar Compartir', { skip }, async () => {
+  const original = await hoja('/preview-instagram', paginaInstagram());
+  const revision = await hoja('/preview-instagram', paginaInstagram());
+  const cmd = { network: 'instagram', productId: 8, caption, media: [{ url: origen + '/media/oso.jpg?foto=1', kind: 'image' }] };
+  const opts = { allowHttpOrigin: origen, targetFor: () => origen + '/preview-instagram' };
+  try {
+    const prev = await prepararVistaPreviaSocial(original, cmd, opts);
+    const nuevo = await prepararVistaPreviaSocial(revision, {
+      ...cmd, caption: 'Foto corregida y texto corregido', media: [...cmd.media, { url: origen + '/media/oso.jpg?foto=2', kind: 'image' }],
+    }, opts);
+    assert.equal(prev.estado, 'preparada_no_publicada');
+    assert.equal(prev.published, false);
+    assert.deepEqual(nuevo.evidencia, { textoVerificado: true, archivosEntregados: 2, identidadVisualVerificada: false });
+    assert.deepEqual(await original.evaluate(() => [window.shares, window.submits, window.files, document.querySelector('#cap').value]), [0, 0, 1, caption]);
+    assert.deepEqual(await revision.evaluate(() => [window.shares, window.submits, window.files, document.querySelector('#cap').value]), [0, 0, 2, 'Foto corregida y texto corregido']);
+    assert.equal(await original.getByRole('button', { name: 'Compartir' }).isVisible(), true);
+    assert.equal(await revision.getByRole('button', { name: 'Compartir' }).isVisible(), true);
+  } finally { await original.close(); await revision.close(); }
 });
