@@ -15,6 +15,7 @@ import { demoFields, demoValues, demoControls, demoEvidence, validatePlan } from
 
 import { prepareMarketplaceDraft, inspectMarketplaceDraft, editMarketplaceDraft, publishMarketplaceDraft, openMarketplaceForm, isMarketplaceForm, MARKETPLACE, cityKey } from './marketplace-draft.mjs';
 import { crearVerificadorVentas, ventasOrigins, VENTAS_SESSION_MS } from './ventaspro-bridge.mjs';
+import { guardarRespaldoMarketplace, leerRespaldoMarketplace } from './marketplace-draft-backup.mjs';
 import { accionDesdeComando, motivoDeRiesgo, REGLA_SIN_CONFIRMAR } from './atlas-control.mjs';
 import { prepararVistaPreviaSocial, validarVistaPreviaSocial, publishSocialPost, abrirInicioDeSesion, validarPedidoSocial, detectarSesiones, origenDePruebaSocial, urlDeAcceso, REDES_ACCESO } from './social-publish.mjs';
 
@@ -33,6 +34,9 @@ const ventasSecret = config.ventasProEmbed ? process.env.VENTASPRO_BRIDGE_SECRET
 const verificarVentas = crearVerificadorVentas(ventasSecret);
 const ventasSessions = new Map();
 let ventasActionRunning = false;
+const marketplaceBackupsEnabled = process.env.VENTASPRO_MARKETPLACE_BACKUP === '1';
+const marketplaceBackupsInTab = new WeakMap();
+
 const ventasNavigationOrigins = new Set([
   'https://facebook.com', 'https://www.facebook.com', 'https://m.facebook.com',
   'https://business.facebook.com', 'https://adsmanager.facebook.com',
@@ -146,6 +150,42 @@ async function ventasBridge(req, res, pathname) {
     finally { ventasActionRunning = false; queueMicrotask(worker); }
   }
 
+  if (pathname === '/api/ventaspro/marketplace-draft-restore' && !req.headers.origin) {
+    if (!marketplaceBackupsEnabled) return fail(res, 404, 'Respaldo de fichas deshabilitado.');
+    const input = await readBody(req, 8192);
+    const grant = grantDelNegocio(verificarVentas(input?.ticket, 'marketplace-draft-restore'));
+    const cmd = grant?.command;
+    if (!grant || !cmd || typeof cmd.backupId !== 'string' || typeof cmd.tabId !== 'string' ||
+        Object.keys(cmd).some(key => !['backupId', 'tabId'].includes(key))) return fail(res, 401, 'Recuperación no autorizada.');
+    if (ventasActionRunning || state.mode !== 'agent' || state.activeTaskId) return fail(res, 409, 'El navegador está ocupado.');
+    ventasActionRunning = true;
+    try {
+      // Antes de abrir páginas o escribir se valida el respaldo del mismo negocio.
+      const respaldo = await leerRespaldoMarketplace(config.dataDir, grant.sub, cmd.backupId);
+      if (!respaldo) return fail(res, 404, 'No encontré una copia válida de esa ficha.');
+      await startBrowser();
+      const alive = () => !res.destroyed && state.mode === 'agent' && browser.activeId === cmd.tabId;
+      const page = browser.page;
+      if (!alive() || !page || page.isClosed()) return fail(res, 409, 'La pestaña seleccionada cambió.');
+      if (browser.context.pages().some(p => !p.isClosed() && marketplaceBackupsInTab.get(p) === cmd.backupId))
+        return fail(res, 409, 'Esa ficha ya está abierta en otra pestaña.');
+      if (page.url() !== 'about:blank') return fail(res, 409, 'Usa una pestaña nueva vacía. No modifiqué ninguna ficha.');
+      const prueba = process.env.NODE_ENV !== 'production' && /^http:\/\/(?:127\.0\.0\.1|localhost):\d{2,5}\/[^\s]*$/.test(process.env.VENTASPRO_MARKETPLACE_TEST_URL || '')
+        ? process.env.VENTASPRO_MARKETPLACE_TEST_URL : null;
+      const accepts = prueba ? (u => u.split('?')[0] === prueba.split('?')[0]) : isMarketplaceForm;
+      const result = await browser.run(async () => {
+        if (!alive() || page.url() !== 'about:blank') return { ready: false, published: false, step: 'pestana' };
+        const opened = await openMarketplaceForm(page, { target: prueba || MARKETPLACE, accepts, alive });
+        if (!opened.ok) { const { ok, ...r } = opened; return r; }
+        const r = await prepareMarketplaceDraft(page, respaldo.draft, respaldo.files, { accepts, alive, owner: grant.sub });
+        if (r.ready) marketplaceBackupsInTab.set(page, cmd.backupId);
+        return r;
+      });
+      syncBrowserState();
+      await captureFrame();
+      return json(res, 200, { ok: result.ready, result });
+    } finally { ventasActionRunning = false; queueMicrotask(worker); }
+  }
   if (pathname === '/api/ventaspro/marketplace-draft-edit' && !req.headers.origin) {
     const input = await readBody(req, 8192);
     const grant = grantDelNegocio(verificarVentas(input?.ticket, 'marketplace-draft-edit'));
@@ -161,6 +201,19 @@ async function ventasBridge(req, res, pathname) {
         accepts, owner: grant.sub, alive: () => state.mode === 'agent' && !res.destroyed,
       }));
       if (result.state === 'ready') {
+        if (marketplaceBackupsEnabled) {
+          const id = marketplaceBackupsInTab.get(browser.page);
+          const respaldo = id ? await leerRespaldoMarketplace(config.dataDir, grant.sub, id) : null;
+          if (respaldo && respaldo.files.length === files && respaldo.draft.photosSource === draft.photosSource) {
+            const backupId = await guardarRespaldoMarketplace(config.dataDir, grant.sub, {
+              ...draft, price: result.price, description: result.description,
+            }, respaldo.files);
+            if (backupId) {
+              marketplaceBackupsInTab.set(browser.page, backupId);
+              result.backupId = backupId;
+            } else marketplaceBackupsInTab.delete(browser.page);
+          }
+        }
         syncBrowserState();
         await captureFrame();
       }
@@ -238,6 +291,13 @@ async function ventasBridge(req, res, pathname) {
         if (!opened.ok) { const { ok, ...r } = opened; return r; }
         return prepareMarketplaceDraft(page, draft, files, { accepts, alive, owner: grant.sub });
       });
+      if (marketplaceBackupsEnabled && result.ready && result.published === false) {
+        const backupId = await guardarRespaldoMarketplace(config.dataDir, grant.sub, draft, files);
+        if (backupId) {
+          marketplaceBackupsInTab.set(browser.page, backupId);
+          result.backupId = backupId;
+        }
+      }
       syncBrowserState();
       await captureFrame();
       return json(res, 200, { ok: result.ready, result });
