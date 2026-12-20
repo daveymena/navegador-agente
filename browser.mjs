@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { isMarketplaceForm } from './marketplace-draft.mjs';
+import { destinoRecuperable, guardarPestanasMonitor, leerPestanasMonitor } from './monitor-tab-checkpoint.mjs';
 
 const require = createRequire(import.meta.url);
 const PROFILE_LOCKS = ['SingletonLock', 'SingletonSocket', 'SingletonCookie'];
@@ -322,6 +323,21 @@ export class BrowserController {
     }
   }
 
+  destinoRecuperable(url) {
+    return destinoRecuperable(url);
+  }
+
+  guardarPestañasRecuperables() {
+    if (!this.config.allowExternal || this.restaurandoPestañas || this.cerrandoPestañas || !this.context) return;
+    const urls = [...this.pageIds.keys()].filter(page => !page.isClosed())
+      .map(page => this.destinoRecuperable(page.url())).filter(Boolean);
+    const firma = JSON.stringify(urls);
+    if (firma === this.firmaPestañasGuardada) return;
+    if (guardarPestanasMonitor(this.config.profileDir, urls, url => this.destinoRecuperable(url))) {
+      this.firmaPestañasGuardada = firma;
+    }
+  }
+
   async sync() {
     if (!this.context) return;
     await Promise.all([...this.pageIds.keys()].filter(page => !page.isClosed()).map(async page => {
@@ -330,6 +346,7 @@ export class BrowserController {
         if (title !== this.titles.get(page)) this.titles.set(page, title);
       } catch {}
     }));
+    this.guardarPestañasRecuperables();
     this.onChange();
   }
 
@@ -361,6 +378,7 @@ export class BrowserController {
       this.activeId = remaining.length ? this.pageIds.get(remaining[remaining.length - 1]) : null;
       if (this.streamHandler) this.restartStreaming().catch(() => {});
     }
+    this.guardarPestañasRecuperables();
     this.onChange();
   }
 
@@ -446,7 +464,8 @@ export class BrowserController {
         '--no-default-browser-check',
         '--disable-background-timer-throttling',
         '--disable-renderer-backgrounding',
-        '--window-size=1280,900'
+        '--window-size=1280,900',
+        ...(this.config.allowExternal ? ['--restore-last-session'] : [])
       ]
     };
     if (this.config.chrome.executablePath) options.executablePath = this.config.chrome.executablePath;
@@ -498,15 +517,53 @@ export class BrowserController {
       });
     }
     const existing = context.pages().filter(page => !page.isClosed());
-    let page = existing[0] || null;
-    // Chrome puede restaurar pestañas de una sesión anterior: dejamos una sola y abrimos la página de inicio.
-    for (const extra of existing.slice(1)) await extra.close().catch(() => {});
-    if (!page) page = await context.newPage();
-    this.registerPage(page, { activate: true });
-    const target = this.config.allowExternal ? this.config.startUrl : this.config.demo.url;
+    // Nunca cerrar ni navegar encima de una pestaña que Chromium ya recuperó.
+    // Si solo recuperó parte de la sesión, reabrir en pestañas separadas los
+    // destinos conocidos; esto no afirma haber recuperado formularios ni fotos.
+    this.restaurandoPestañas = true;
+    this.cerrandoPestañas = false;
+    this.firmaPestañasGuardada = null;
     try {
-      await page.goto(target, { waitUntil: 'domcontentloaded', timeout: this.config.limits.navTimeout });
-    } catch {}
+      if (!this.config.allowExternal) {
+        for (const extra of existing.slice(1)) await extra.close().catch(() => {});
+      }
+      const reales = this.config.allowExternal ? existing : existing.slice(0, 1);
+      for (const page of reales) this.registerPage(page, { activate: false });
+      let elegida = reales.find(page => /^https?:\/\//i.test(page.url())) || null;
+      if (this.config.allowExternal) {
+        const guardadas = leerPestanasMonitor(this.config.profileDir, url => this.destinoRecuperable(url));
+        const presentes = new Map();
+        for (const page of reales) {
+          const url = this.destinoRecuperable(page.url());
+          if (url) presentes.set(url, (presentes.get(url) || 0) + 1);
+        }
+        const vacíoInicial = reales.length === 1 && ['', 'about:blank'].includes(reales[0].url()) ? reales[0] : null;
+        for (const url of guardadas) {
+          const cantidad = presentes.get(url) || 0;
+          if (cantidad) {
+            presentes.set(url, cantidad - 1);
+            continue;
+          }
+          if (this.pageIds.size >= 20) break;
+          const page = elegida ? await context.newPage() : vacíoInicial || await context.newPage();
+          this.registerPage(page, { activate: false });
+          // No navegar a otro sitio como fallback ni volver a enviar un formulario.
+          try { await page.goto(url, { waitUntil: 'domcontentloaded', timeout: this.config.limits.navTimeout }); } catch {}
+          elegida ||= page;
+        }
+      }
+      if (!elegida) {
+        elegida = reales[0] || await context.newPage();
+        this.registerPage(elegida, { activate: false });
+        if (!this.config.allowExternal || reales.length <= 1 && ['', 'about:blank'].includes(elegida.url())) {
+          const target = this.config.allowExternal ? this.config.startUrl : this.config.demo.url;
+          try { await elegida.goto(target, { waitUntil: 'domcontentloaded', timeout: this.config.limits.navTimeout }); } catch {}
+        }
+      }
+      this.activatePage(elegida);
+    } finally {
+      this.restaurandoPestañas = false;
+    }
     await this.sync();
     return this;
   }
@@ -521,6 +578,8 @@ export class BrowserController {
   }
 
   async stop() {
+    this.guardarPestañasRecuperables();
+    this.cerrandoPestañas = true;
     await this.stopStreaming();
     const context = this.context;
     this.context = null;
