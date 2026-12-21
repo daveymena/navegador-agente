@@ -413,7 +413,9 @@ export async function inspectMarketplaceDraft(page, draft, count, {
   if (!saved.ready || saved.photoCount !== count || !saved.resume.proof) return { state: 'blocked' };
   const current = await firmaVerificada(page, draft, count, saved.resume.category, saved.resume.anteriores).catch(() => null);
   if (!current || current !== saved.resume.proof || !revisaRuta()) return { state: 'blocked' };
-  return { state: 'ready', files: count, categoria: saved.resume.category };
+  const ciudad = await ciudadVisibleDeFichaMarketplace(page);
+  if (!revisaRuta()) return { state: 'blocked' };
+  return { state: 'ready', files: count, categoria: saved.resume.category, ...(ciudad ? { ciudad } : {}) };
 }
 
 async function guardarContinuidad(page, saved, draft, catInfo) {
@@ -443,7 +445,7 @@ async function uploadViaChooser(page, files, saved, routeStillValid, catInfo, dr
   saved.ready = true;
   saved.photoCount = files.length;
   await guardarContinuidad(page, saved, draft, catInfo);
-  return { ready: true, published: false, step: 'revision', files: files.length, url: page.url(), ...(catInfo.chosen ? { categoria: catInfo.chosen } : {}), ...(catInfo.fuzzy ? { categoriaAjustada: catInfo.fuzzy } : {}) };
+  return { ready: true, published: false, step: 'revision', files: files.length, url: page.url(), ciudad: await ciudadVisibleDeFichaMarketplace(page), ...(catInfo.chosen ? { categoria: catInfo.chosen } : {}), ...(catInfo.fuzzy ? { categoriaAjustada: catInfo.fuzzy } : {}) };
 }
 
 // Prepara solo un formulario abierto. No existe una operación de envío en este controlador.
@@ -521,7 +523,7 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
       saved.ready = true;
       saved.photoCount = files.length;
       await guardarContinuidad(page, saved, draft, catInfo);
-      return { ready: true, published: false, step: 'revision', files: files.length, url: page.url(), ...(catInfo.chosen ? { categoria: catInfo.chosen } : {}), ...(catInfo.fuzzy ? { categoriaAjustada: catInfo.fuzzy } : {}) };
+      return { ready: true, published: false, step: 'revision', files: files.length, url: page.url(), ciudad: await ciudadVisibleDeFichaMarketplace(page), ...(catInfo.chosen ? { categoria: catInfo.chosen } : {}), ...(catInfo.fuzzy ? { categoriaAjustada: catInfo.fuzzy } : {}) };
     };
     if (saved.photoAttempt) return await finish();
     const currentText = await page.locator('body').innerText({ timeout: TIME });
@@ -671,6 +673,19 @@ async function verifiedMarketplaceCity(page, city, allowNoField = false) {
     if (value) locations.push(value);
   }
   return locations.length === 1 && oneCity(locations[0], city);
+}
+
+
+export async function ciudadVisibleDeFichaMarketplace(page) {
+  try {
+    const fields = cityFields(page);
+    if (await fields.count() !== 1) return undefined;
+    const value = String(await valueOf(fields.first()) || '').trim();
+    const key = cityKey(value);
+    return key && await verifiedMarketplaceCity(page, key) ? value : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 // Select one explicit city from the real list; typing alone never passes verification.
