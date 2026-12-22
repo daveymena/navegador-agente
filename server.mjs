@@ -1,4 +1,5 @@
 import { createMarketplaceLedger } from './marketplace-ledger.mjs';
+import { readControlMode, persistControlMode } from './control-mode.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -366,8 +367,9 @@ function loadStoredState() {
 }
 
 const stored = loadStoredState();
+const modeFile = path.join(config.dataDir, 'control-mode.json');
 const state = {
-  mode: 'agent',
+  mode: readControlMode(modeFile, config.stateFile),
   messages: stored.messages,
   tasks: stored.tasks,
   memory: stored.memory || recoverMemoryFromTasks(stored.tasks),
@@ -402,6 +404,7 @@ const control = {
   getMode: () => state.mode,
   setMode(mode) {
     if (!['agent', 'manual'].includes(mode)) throw new Error('Modo inválido.');
+    persistControlMode(modeFile, mode);
     if (state.mode === mode) return;
     state.mode = mode;
     changed();
@@ -605,8 +608,7 @@ async function worker() {
         state.activeTaskId = null;
         if (state.memory?.taskId === task.id) state.memory.status = task.status;
         if (state.mode === 'manual') {
-          state.mode = 'agent';
-          message('Sistema', 'Tarea terminada. El control vuelve al agente.', 'Sistema', 'info');
+          message('Sistema', 'Tarea terminada. Conservas el control manual hasta devolverlo al agente.', 'Sistema', 'info');
         }
         emitTask(task);
         changed();

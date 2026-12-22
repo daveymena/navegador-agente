@@ -438,10 +438,9 @@ export class BrowserController {
       headless: this.config.chrome.headless,
       viewport: { width: 1280, height: 800 },
       acceptDownloads: true,
-      ignoreHTTPSErrors: true,
+      ignoreHTTPSErrors: false,
       args: [
         '--disable-dev-shm-usage',
-        '--disable-blink-features=AutomationControlled',
         '--no-first-run',
         '--no-default-browser-check',
         '--disable-background-timer-throttling',
