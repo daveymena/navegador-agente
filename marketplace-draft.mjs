@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 const normalize = v => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase().replace(/\s+/g, ' ');
 const memory = new WeakMap();
@@ -626,6 +626,147 @@ async function anuncioEnListado(page, title, fixtureOrigin) {
   return { text: card.text, item: links.length === 1 ? marketplaceItemIdentity(links[0], fixtureOrigin) : null };
 }
 
+// Confirmación sin enlace en el listado nuevo de Facebook. No basta encontrar
+// el título, el precio o el aviso en cualquier lugar de la página.
+const EXACT_TOAST = /^(?:anuncio publicado|listing published)[.!]?$/i;
+const exactToastIn = text => String(text || '').split(/\r?\n/).some(line => EXACT_TOAST.test(line.trim()));
+function diaColombia(date) {
+  const d = new Date(date);
+  if (!Number.isFinite(d.getTime())) return null;
+  const parts = new Intl.DateTimeFormat('es-CO', {timeZone:'America/Bogota',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(d);
+  return Object.fromEntries(parts.filter(p=>['year','month','day'].includes(p.type)).map(p=>[p.type,Number(p.value)]));
+}
+export function fechaPublicacionReciente(line, at, observadoAt=new Date().toISOString()) {
+  const dia = diaColombia(at);
+  const n = normalize(line);
+  if (!dia || !/^disponible · publicad[oa] (?:el |hoy)/.test(n)) return false;
+  if (n === 'disponible · publicado hoy' || n === 'disponible · publicada hoy') {
+    const hoy=diaColombia(observadoAt);return Boolean(hoy&&hoy.day===dia.day&&hoy.month===dia.month&&hoy.year===dia.year);
+  }
+  const m = /^disponible · publicad[oa] el (\d{1,2})[\/.-](\d{1,2})(?:[\/.-](\d{4}))?$/.exec(n);
+  return Boolean(m && Number(m[1])===dia.day && Number(m[2])===dia.month && (!m[3] || Number(m[3])===dia.year));
+}
+export async function tarjetaRevisionSinEnlace(page, expected, at, observadoAt) {
+  if(EXACT_TOAST.test(expected.title.trim()))return null;
+  const card = await page.evaluate(({titulo, precio}) => {
+    const norm = v => String(v||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toLowerCase().replace(/\s+/g,' ');
+    const visible = e => !!e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden';
+    const items = Array.from(document.querySelectorAll('body *')).filter(e=>visible(e)&&norm(e.innerText)===titulo
+      && !Array.from(e.children).some(c=>visible(c)&&norm(c.innerText)===titulo));
+    if(items.length!==1) return null;
+    const precioValido = text => /^\$\s*\d+(?:[ .]\d{3})*(?:\s*COP)?$/i.test(text.trim()) && Number(text.replace(/\D/g,''))===precio;
+    let el=items[0];
+    for(let i=0; el && el!==document.body && i<12; i++,el=el.parentElement){
+      const raw=el.innerText||'';
+      if(raw.length>1600) break;
+      const lines=raw.split(/\r?\n/).map(l=>l.trim()).filter(Boolean);
+      const normLines=lines.map(norm);
+      const titles=normLines.filter(l=>l===titulo);
+      const prices=lines.filter(l=>/^\$\s*\d+(?:[ .]\d{3})*(?:\s*COP)?$/i.test(l));
+      const dates=lines.filter(l=>/^disponible · publicad[oa] /i.test(norm(l)));
+      const badges=normLines.filter(l=>/^(?:esta publicacion se esta revisando|esta publicacion esta en revision)[.!]?$/.test(l));
+      const controls=Array.from(el.querySelectorAll('button,[role=button]')).filter(visible).map(e=>norm(e.innerText||e.getAttribute('aria-label')));
+      const sold=(controls.length?controls:normLines).filter(l=>l==='marcar como agotado');
+      const promote=(controls.length?controls:normLines).filter(l=>l==='promocionar publicacion');
+      if(titles.length>1 || prices.length>1 || dates.length>1 || badges.length>1 || sold.length>1 || promote.length>1) return null;
+      const titleIndex=normLines.indexOf(titulo);
+      // La fila de precio y disponibilidad debe seguir al título (evita juntar
+      // un encabezado ajeno con la tarjeta vecina). El aviso pertenece arriba.
+      const core=titleIndex>=1&&precioValido(lines[titleIndex+1]||'')&&lines[titleIndex+2]===dates[0]&&
+        normLines[titleIndex-1]===badges[0]&&/^publicado en marketplace · [0-9. ]+ clics? en la publicacion$/.test(normLines[titleIndex+3]||'');
+      if(core && titles.length===1 && prices.length===1 && precioValido(prices[0]) && dates.length===1 && badges.length===1
+          && sold.length===1 && promote.length===1 && !normLines.some(l=>/^(borrador|guardad[oa] como borrador|draft)$/.test(l))) {
+        return {fecha:dates[0],badge:'Esta publicación se está revisando'};
+      }
+    }
+    return null;
+  },{titulo:normalize(expected.title),precio:expected.price}).catch(()=>null);
+  return card && fechaPublicacionReciente(card.fecha, at, observadoAt) ? card : null;
+}
+// Modal de la ficha ya abierta: lectura solamente. El título, precio,
+ // ciudad, estado y reloj deben pertenecer a la misma ficha.
+export async function detalleRevisionVisible(page, expected, intentoAt, observedAt) {
+  const modal=await page.evaluate(({titulo,precio,ciudad})=>{
+    const norm=v=>String(v||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toLowerCase().replace(/\s+/g,' ');
+    const visible=e=>!!e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden';
+    const heads=Array.from(document.querySelectorAll('body *')).filter(e=>visible(e)&&norm(e.innerText)==='tu publicacion'&&!Array.from(e.children).some(c=>visible(c)&&norm(c.innerText)==='tu publicacion'));
+    if(heads.length!==1)return null;
+    let node=heads[0];
+    for(let i=0;node&&node!==document.body&&i<14;i++,node=node.parentElement){
+      const raw=node.innerText||'';
+      if(raw.length>3000)break;
+      const ls=raw.split(/\r?\n/).map(l=>l.trim()).filter(Boolean).map(norm);
+      const titles=ls.filter(l=>l===titulo);
+      const prices=ls.filter(l=>/^\$\s*\d+(?:[ .]\d{3})* · disponible · /.test(l));
+      const badge=ls.filter(l=>/^(esta publicacion esta en revision|esta publicacion se esta revisando)[.!]?$/.test(l));
+      const ages=ls.filter(l=>/^publicacion: hace /.test(l));
+      if(titles.length>1||prices.length>1||ages.length>1||badge.length>1)return null;
+      if(titles.length===1&&prices.length===1&&badge.length===1&&ages.length===1&&ls.includes('publicado en 1 lugar')){
+        const parts=prices[0].split(' · ');
+        if(parts.length===3&&Number(parts[0].replace(/\D/g,''))===precio&&parts[2]===ciudad)return {age:ages[0]};
+      }
+    }
+    return null;
+  },{titulo:normalize(expected.title),precio:expected.price,ciudad:normalize(expected.city)}).catch(()=>null);
+  if(!modal)return null;
+  const m=/^publicacion: hace (?:aproximadamente )?(un|una|\d{1,3}) (segundos?|minutos?)$/.exec(modal.age);
+  if(!m)return null;
+  const qty=/^[0-9]+$/.test(m[1])?Number(m[1]):1;
+  const age=qty*(m[2].startsWith('min')?60:1);
+  const elapsed=(Date.parse(observedAt)-Date.parse(intentoAt))/1000;
+  if(!Number.isFinite(elapsed)||elapsed<0||elapsed>7200||age>7200)return null;
+  const precision=m[2].startsWith('min')?45:3;
+  // Los recibos antiguos registraban el final de la espera de 25 s (no el clic).
+  if(age+precision<elapsed||age-precision>elapsed+30)return null;
+  return {evidencia:'Detalle exacto en revisión con precio, ciudad y antigüedad compatible',antiguedadSegundos:age};
+}
+export async function consultarReciboMarketplace(page, expected, {ledger, owner, now=()=>new Date().toISOString(), fixtureOrigin}={}) {
+  const none=()=>({confirmado:false,estado:'incierta'});
+  if(!ledger||!expected||!Number.isSafeInteger(expected.productId)||expected.productId<1||!Number.isSafeInteger(expected.price)||expected.price<1||
+     typeof expected.title!=='string'||!expected.title.trim()||!cityKey(expected.city)||!/^[\w.:-]{6,120}$/.test(expected.aprobacion||''))return none();
+  let receipt;
+  try{receipt=ledger.get(expected.aprobacion+':'+expected.productId);}catch{return none();}
+  if(!receipt)return none();
+  const bound=receipt.productId===expected.productId&&receipt.title===expected.title&&receipt.price===expected.price&&cityKey(receipt.city)===cityKey(expected.city)&&receipt.owner===owner;
+  const legacy=receipt.productId===undefined&&receipt.title===undefined&&receipt.owner===undefined;
+  if(!bound&&!legacy)return none();
+  if(bound&&['publicada','en_revision'].includes(receipt.estado)){
+    const item=marketplaceItemIdentity(receipt.url,fixtureOrigin);
+    if(receipt.estado==='publicada'&&!item)return none();
+    return {confirmado:true,estado:receipt.estado,evidencia:receipt.evidencia,url:item?.url,intentoAt:receipt.intentoAt};
+  }
+  if(!['intentando','incierto'].includes(receipt.estado)||!page||page.isClosed())return none();
+  const at=receipt.intentoAt||receipt.at;
+  let url;try{url=new URL(page.url());}catch{return none();}
+  if((url.origin!=='https://www.facebook.com'&&url.origin!==fixtureOrigin)||!SELLER_LIST_URL.test(url.pathname))return none();
+  const card=await tarjetaRevisionSinEnlace(page,expected,at,now());
+  if(bound&&receipt.toastFresco===true&&card)return {confirmado:true,estado:'en_revision',evidencia:'Recibo de toast fresco y tarjeta exacta del día',intentoAt:at};
+  // El recibo histórico no guardaba el aviso. No se convierte automáticamente
+  // en éxito por una tarjeta posterior: el usuario puede revisar el detalle.
+  const modal=await detalleRevisionVisible(page,expected,at,now());
+  if(modal)return {confirmado:false,estado:'incierta',observado:'en_revision',evidencia:modal.evidencia,intentoAt:at};
+  return none();
+}
+
+// Vigila el mensaje transitorio durante el clic, sin modificar campos ni
+// navegar. Se descarta cualquier aviso que ya estuviera visible antes.
+async function iniciarObservacionToast(page, token) {
+  await page.evaluate(key=>{
+    const exact=()=> (document.body?.innerText||'').split(/\r?\n/).some(l=>/^(?:anuncio publicado|listing published)[.!]?$/i.test(l.trim()));
+    const state={seen:false,observer:null};
+    if(exact()) return;
+    state.observer=new MutationObserver(()=>{if(exact()){state.seen=true;state.observer.disconnect();}});
+    state.observer.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['hidden','style','class','aria-hidden']});
+    window[key]=state;
+  },token).catch(()=>{});
+}
+async function observarToast(page,token,text){
+  if(exactToastIn(text)) return true;
+  return await page.evaluate(key=>window[key]?.seen===true,token).catch(()=>false);
+}
+async function cerrarObservacionToast(page,token){
+  await page.evaluate(key=>{window[key]?.observer?.disconnect();delete window[key];},token).catch(()=>{});
+}
 async function bodyText(page) { return await page.locator('body').innerText().catch(() => ''); }
 // Keep an exact city match (Cali is not Mexicali or a borough).
 const CITY_LABEL = /^(ubicaci[oó]n|location|ciudad|city)$/i;
@@ -728,7 +869,7 @@ async function buttonNames(page) {
   return (await page.getByRole('button').filter({ visible: true }).evaluateAll(els => els.map(e => (e.innerText || e.getAttribute('aria-label') || '').trim().split('\n')[0]).filter(Boolean)).catch(() => [])).slice(0, 25);
 }
 
-export async function publishMarketplaceDraft(page, expected, { accepts = isMarketplaceForm, alive = () => true, ledger, now = () => new Date().toISOString(), waitMs = 25_000, fixtureOrigin } = {}) {
+export async function publishMarketplaceDraft(page, expected, { accepts = isMarketplaceForm, alive = () => true, ledger, now = () => new Date().toISOString(), waitMs = 25_000, fixtureOrigin, owner } = {}) {
   const base = { ready: false, published: false };
   const out = (step, reason, extra = {}) => ({ ...base, step, reason, ...extra });
   if (!ledger || !expected || !Number.isSafeInteger(expected.productId) || !expected.aprobacion || !/^[\w.:-]{6,120}$/.test(String(expected.aprobacion))) {
@@ -770,6 +911,8 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
   let clickedPublish = false;
   let after = '';
   let baseline = '';
+  let intentoAt = '', toastFresco = false;
+  const tokenToast = '__ventasproToaster_' + randomUUID().replace(/-/g,'');
   for (let paso = 0; paso < 4 && !clickedPublish; paso++) {
     if (!sigue()) return out('siguiente', 'Se pausó el control antes de publicar. No pulsé Publicar.');
     const pub = await actionButton(page, /^(publicar|publish)$/i);
@@ -779,8 +922,11 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
       if (!await verifiedMarketplaceCity(page, expectedCity, paso > 0).catch(() => false) || !sigue()) return failCity();
       // Anotar ANTES de pulsar: si algo falla después, jamás se repite.
       baseline = await bodyText(page);
-      try { ledger.set(key, { estado: 'intentando', at: now() }); }
-      catch { return out('registro_no_disponible', 'No pude guardar el intento para evitar duplicados. No pulsé Publicar.'); }
+      intentoAt = now();
+      if (!exactToastIn(baseline)) await iniciarObservacionToast(page,tokenToast);
+      try { ledger.set(key, { estado: 'intentando', at: intentoAt, intentoAt, productId:expected.productId, title:expected.title, price:expected.price, city:expected.city, owner }); }
+      catch { await cerrarObservacionToast(page,tokenToast); return out('registro_no_disponible', 'No pude guardar el intento para evitar duplicados. No pulsé Publicar.'); }
+      if (!sigue()) { await cerrarObservacionToast(page,tokenToast); return out('formulario','El control cambió antes del clic. No pulsé Publicar.'); }
       await pub.loc.click({ timeout: 4000 }).catch(() => {});
       clickedPublish = true;
       break;
@@ -800,20 +946,29 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
   let estado = 'incierto', evidencia = '', errorVisto = '';
   const guardarResultado = (value) => {
     // La reserva ya quedó guardada antes del clic; si falla esta actualización, no se pierde.
-    try { ledger.set(key, value); } catch {}
+    try { ledger.set(key, { intentoAt, productId:expected.productId, title:expected.title, price:expected.price, city:expected.city, owner, toastFresco, ...value }); } catch {}
   };
   while (Date.now() < deadline) {
-    await new Promise(r => setTimeout(r, 700));
+    await new Promise(r => setTimeout(r, 150));
     let pathname = '';
     const address = page.url();
     try { const u = new URL(address); if ((u.origin === 'https://www.facebook.com' || u.origin === fixtureOrigin)) pathname = u.pathname; } catch {}
     after = await bodyText(page);
+    if(pathname && !exactToastIn(baseline) && !toastFresco && await observarToast(page,tokenToast,after)) {
+      toastFresco = true; guardarResultado({ estado:'intentando',at:now() });
+    }
     const identity = marketplaceItemIdentity(address, fixtureOrigin);
     const detail = identity ? await inspectMarketplaceListingDetail(page, expected.title) : null;
     const isListing = Boolean(identity && detail);
     const sellerList = SELLER_LIST_URL.test(pathname);
     const card = sellerList ? await anuncioEnListado(page, expected.title, fixtureOrigin) : null;
     const errNow = PUBLISH_ERROR.exec(after);
+    if (sellerList && toastFresco && !errNow && await tarjetaRevisionSinEnlace(page,expected,intentoAt)) {
+      const evidencia = 'Anuncio publicado · tarjeta exacta con revisión y fecha de hoy';
+      guardarResultado({estado:'en_revision',evidencia,at:now()});
+      await cerrarObservacionToast(page,tokenToast);
+      return {ready:true,published:true,estado:'en_revision',evidencia,step:'en_revision'};
+    }
     if (!sellerList && errNow && !PUBLISH_ERROR.test(baseline)) errorVisto = errNow[0];
 
     // Pending review wins over any provisional "published" label. On a seller list,
@@ -826,6 +981,7 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
       const item = card?.item || (isListing ? identity : null);
       if (item) {
         guardarResultado({ estado, ...item, evidencia, at: now() });
+        await cerrarObservacionToast(page,tokenToast);
         return { ready: true, published: true, estado, ...item, evidencia, step: 'en_revision' };
       }
       estado = 'incierto';
@@ -837,12 +993,14 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
     if (checked) {
       estado = 'publicada'; evidencia = checked;
       guardarResultado({ estado, ...identity, evidencia, at: now() });
+      await cerrarObservacionToast(page,tokenToast);
       return { ready: true, published: true, estado, ...identity, evidencia, step: 'publicado' };
     }
   }
   if (estado === 'incierto' && errorVisto) { estado = 'error'; evidencia = errorVisto; }
   const url = '';
   guardarResultado({ estado, url, evidencia, at: now() });
+  await cerrarObservacionToast(page,tokenToast);
   if (estado === 'error') return { ready: false, published: false, estado, url, evidencia, step: 'error_facebook', reason: 'Facebook mostró un error al publicar («' + evidencia + '»). No reintenté para evitar duplicados.' };
   return { ready: false, published: false, estado: 'incierto', url, step: 'incierto',
     reason: 'Pulsé Publicar una vez, pero no vi la confirmación de Facebook en 25 s. No reintenté para evitar un duplicado: revisa Mis anuncios o el monitor.' };

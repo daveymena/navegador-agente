@@ -13,7 +13,7 @@ import { compactMemory, memoryForPrompt, looksLikeFollowUp, resumePausedTask, re
 import { normalizeAction, ActionError } from './actions.mjs';
 import { demoFields, demoValues, demoControls, demoEvidence, validatePlan } from './planner-lab.mjs';
 
-import { prepareMarketplaceDraft, inspectMarketplaceDraft, publishMarketplaceDraft, openMarketplaceForm, isMarketplaceForm, MARKETPLACE, cityKey } from './marketplace-draft.mjs';
+import { prepareMarketplaceDraft, inspectMarketplaceDraft, publishMarketplaceDraft, consultarReciboMarketplace, openMarketplaceForm, isMarketplaceForm, MARKETPLACE, cityKey } from './marketplace-draft.mjs';
 import { crearVerificadorVentas, ventasOrigins, VENTAS_SESSION_MS } from './ventaspro-bridge.mjs';
 import { accionDesdeComando, motivoDeRiesgo, REGLA_SIN_CONFIRMAR } from './atlas-control.mjs';
 import { publishSocialPost, abrirInicioDeSesion, validarPedidoSocial, detectarSesiones, origenDePruebaSocial, urlDeAcceso, REDES_ACCESO } from './social-publish.mjs';
@@ -260,6 +260,19 @@ async function ventasBridge(req, res, pathname) {
       await captureFrame();
       return json(res, 200, { ok: result.published === true, result });
     } finally { ventasActionRunning = false; queueMicrotask(worker); }
+  }
+  if (pathname === '/api/ventaspro/marketplace-reconcile' && !req.headers.origin) {
+    const input = await readBody(req,8192);
+    const grant=grantDelNegocio(verificarVentas(input?.ticket,'marketplace-reconcile'));
+    // Lectura firmada, sin iniciar navegador, abrir pestaña ni pulsar controles.
+    if(!grant?.command)return fail(res,401,'Acceso de Atlas no disponible.');
+    if(ventasActionRunning||state.activeTaskId)return fail(res,409,'El navegador está atendiendo otra tarea.');
+    ventasActionRunning=true;
+    try {
+      const prueba=process.env.NODE_ENV!=='production' && /^http:\/\/(?:127\.0\.0\.1|localhost):\d{2,5}\/[^\s]*$/.test(process.env.VENTASPRO_MARKETPLACE_TEST_URL||'')?process.env.VENTASPRO_MARKETPLACE_TEST_URL:null;
+      const result=await consultarReciboMarketplace(browser.page,grant.command,{ledger:marketplaceLedger,owner:grant.sub,fixtureOrigin:prueba?new URL(prueba).origin:undefined});
+      return json(res,200,{result});
+    } finally {ventasActionRunning=false;queueMicrotask(worker);}
   }
   if (pathname === '/api/ventaspro/social-publish' && !req.headers.origin) {
     const input = await readBody(req, 32_768);
@@ -1622,7 +1635,7 @@ const server = http.createServer(async (req, res) => {
       const browserState = browser.healthState();
       const ok = browserState.status !== 'error';
       return json(res, ok ? 200 : 503, {
-        ok, version: VERSION, browserReady: Boolean(browser.ready), browser: browserState.status, marketplaceIsolatedTab: true,
+        ok, version: VERSION, browserReady: Boolean(browser.ready), browser: browserState.status, marketplaceIsolatedTab: true, marketplaceReviewReceipt: true,
         busy: Boolean(ventasActionRunning || state.activeTaskId),
         ...(browserState.error ? { browserError: browserState.error } : {})
       });
