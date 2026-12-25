@@ -121,7 +121,7 @@ export function controlesUbicacionVisibles(conDiagnostico=false) {
  if(out.length>40){out.length=0;return resultado('demasiados_controles');}
  return resultado(out.length?'controles':counts.contextualizados?'sin_ciudad':counts.visibles?'sin_contexto':counts.candidatos?'control_no_visible':'sin_control');
 }
-export async function leerUbicacionMarketplaceSinArrancar(browser,{timeoutMs=1500,conDiagnostico=false,permitirLecturaIndependiente=false}={}) {
+export async function leerUbicacionMarketplaceSinArrancar(browser,{timeoutMs=1500,conDiagnostico=false,permitirLecturaIndependiente=false,timeoutLecturaIndependienteMs=4000}={}) {
  const salida=(ubicacion,razon,counts)=>conDiagnostico?{ubicacion,diagnostico:{razon,...(counts?{counts}: {})}}:ubicacion;
  if(!browser?.ready||browser.pending>0)return salida(null,'monitor_no_disponible');
  const activa=browser.page;
@@ -136,13 +136,19 @@ export async function leerUbicacionMarketplaceSinArrancar(browser,{timeoutMs=150
  if(!page&&activa&&!activa.isClosed()){
   const candidatas=browser.context?.pages?.().filter(p=>!p.isClosed()&&esVistaFiltrosMarketplace(p.url()))||[];
   if(candidatas.length===0&&permitirLecturaIndependiente&&typeof browser.withMarketplaceLocationPage==='function'){
-   const resultado=await browser.withMarketplaceLocationPage(async(p,alive)=>{
+   const resultado=await browser.withMarketplaceLocationPage(async(p,alive,deadlineAt)=>{
     if(!esVistaFiltrosMarketplace(p.url())||!alive())return salida(null,'ruta_no_apta');
     // Consent firmado para la misma cuenta, no cambia pestaña activa. Espera
     // breve al DOM React, sin clics ni inferencias por URL/perfil/ubicación GPS.
-    const fin=Date.now()+timeoutMs;
-    const urlInicial=p.url();let cambio=false;const invalidar=()=>{cambio=true;};
-    p.on('framenavigated',invalidar);p.on('close',invalidar);
+    const fin=Math.min(Date.now()+timeoutLecturaIndependienteMs,deadlineAt??Infinity);
+    if(Date.now()>=fin)return salida(null,'timeout');
+    const urlInicial=p.url();let cambio=false;
+    // La evidencia leída viene del DOM principal; un iframe publicitario
+    // o benigno que se carga tarde NO cambia esa página ni su identidad.
+    // El main frame y el cierre invalidan SIEMPRE, incluso misma URL.
+    const invalidarFrame=frame=>{if(frame===p.mainFrame())cambio=true;};
+    const invalidar=()=>{cambio=true;};
+    p.on('framenavigated',invalidarFrame);p.on('close',invalidar);
     let datos;try{
     do{
      if(cambio||!alive()||p.isClosed()||p.url()!==urlInicial)return salida(null,'navegacion_o_control_cambio');
@@ -152,12 +158,12 @@ export async function leerUbicacionMarketplaceSinArrancar(browser,{timeoutMs=150
      const resultado=clasificarUbicacionControl(Array.isArray(datos)?datos:datos.controles);
      if(cambio||!alive()||p.isClosed()||p.url()!==urlInicial)return salida(null,'navegacion_o_control_cambio');
      if(resultado.ubicacion||resultado.razon==='ambiguo')return salida(resultado.ubicacion,resultado.razon);
-     if(datos.razon==='modal_visible')return salida(null,'modal_visible');
-     if(Date.now()<fin)await new Promise(r=>setTimeout(r,100));
+     if(['modal_visible','demasiados_controles'].includes(datos.razon))return salida(null,datos.razon);
+     if(Date.now()<fin)await new Promise(r=>setTimeout(r,Math.min(200,Math.max(0,fin-Date.now()))));
     }while(Date.now()<fin);
     return salida(null,'sin_control');
-    }finally{p.off('framenavigated',invalidar);p.off('close',invalidar);}
-   });
+    }finally{p.off('framenavigated',invalidarFrame);p.off('close',invalidar);}
+   },{deadlineAt:Date.now()+6500});
    return resultado??salida(null,'lectura_independiente_no_disponible');
   }
   return salida(null,'ruta_no_apta');
