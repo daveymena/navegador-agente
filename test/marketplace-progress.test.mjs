@@ -16,16 +16,25 @@ const html=`<!doctype html><meta charset=utf-8><title>Crear ficha</title>
 <script>document.querySelector('form').onsubmit=e=>{e.preventDefault();fetch('/publicar',{method:'POST'})};setTimeout(()=>{const o=document.createElement('option');o.textContent='Juguetes';document.querySelector('select').append(o)},1500)</script>`;
 test('solo identidad, pestaña, tenant y modo exactos; cerrar y retomar no filtra',async()=>{
  const listeners=new Map();const page={isClosed:()=>false,url:()=> 'form',on:(e,f)=>{if(!listeners.has(e))listeners.set(e,new Set());listeners.get(e).add(f)},off:(e,f)=>listeners.get(e)?.delete(f)};
- const browser={ready:true,page,activeId:'tab-1'},state={mode:'agent',activeTaskId:null};
+ const main={};page.mainFrame=()=>main;const browser={ready:true,page,activeId:'tab-1'},state={mode:'agent',activeTaskId:null};
  const m=crearMonitorFicha();let v=m.iniciar(identity,17,page,'tab-1',u=>u==='form');
  await m.captura(v,browser,state,'titulo',async()=>jpeg);
  assert.equal(m.leer(identity,17,browser,state,true)?.etapa,'titulo');
+ const viejo=m.leer(identity,17,browser,state,true)?.fecha;
+ await new Promise(r=>setTimeout(r,1050));
+ assert(m.leer(identity,17,browser,state,true)?.fecha>viejo);
+ for(const f of listeners.get('framenavigated'))f({child:true});
+ assert.equal(m.leer(identity,17,browser,state,true),null);
+ await new Promise(r=>setTimeout(r,7000));
+ assert(m.leer(identity,17,browser,state,true)?.fecha>viejo+6500);
+
+
  for(const x of [{...identity,intentoId:15},{...identity,productoId:430},{...identity,leaseOwner:randomUUID()},{...identity,jobId:randomUUID()}])assert.equal(m.leer(x,17,browser,state,true),null);
  assert.equal(m.leer(identity,18,browser,state,true),null);
  assert.equal(m.leer(identity,17,browser,state,false),null);
  browser.activeId='tab-2';assert.equal(m.leer(identity,17,browser,state,true),null);browser.activeId='tab-1';assert.equal(m.leer(identity,17,browser,state,true),null);v=m.iniciar(identity,17,page,'tab-1',u=>u==='form');
  state.mode='manual';assert.equal(m.leer(identity,17,browser,state,true),null);state.mode='agent';assert.equal(m.retomar(identity,17,page,'tab-1',()=>true),null);v=m.iniciar(identity,17,page,'tab-1',u=>u==='form');
- await m.captura(v,browser,state,'precio',async()=>{for(const f of listeners.get('framenavigated'))f();return jpeg;});assert.equal(m.leer(identity,17,browser,state,true),null);assert.equal(m.retomar(identity,17,page,'tab-1',()=>true),null);v=m.iniciar(identity,17,page,'tab-1',u=>u==='form');
+ await m.captura(v,browser,state,'precio',async()=>{for(const f of listeners.get('framenavigated'))f(main);return jpeg;});assert.equal(m.leer(identity,17,browser,state,true),null);assert.equal(m.retomar(identity,17,page,'tab-1',()=>true),null);v=m.iniciar(identity,17,page,'tab-1',u=>u==='form');
  await m.captura(v,browser,state,'precio',async()=>jpeg);m.cerrar(v);assert.equal(m.leer(identity,17,browser,state,true),null);
  assert.equal(m.retomar({...identity,jobId:randomUUID()},17,page,'tab-1',()=>true),null);
  assert.equal(m.retomar(identity,17,page,'tab-1',()=>true),v);assert.equal(m.leer(identity,17,browser,state,true),null);
@@ -37,6 +46,15 @@ test('Chromium: captura recortada de formulario real fixture, nunca pantalla aje
   const accepts=url=>url==='about:blank';
   const frame=await capturarCamposMarketplace(page,draft,accepts);
   assert(frame&&frame[0]===255&&frame[1]===216);
+  // Los campos de identidad siguen en DOM, pero ya no están en el viewport.
+  await page.evaluate(()=>{document.querySelector('form').style.height='1300px';document.querySelector('form').insertAdjacentHTML('beforeend','<div style="margin-top:900px">Carga y vista previa de fotos solo de la ficha</div>');window.scrollTo(0,700)});
+  assert((await capturarCamposMarketplace(page,draft,accepts))?.[0]===255);
+  await page.evaluate(()=>window.scrollTo(0,0));
+  await page.evaluate(()=>document.querySelector('form').insertAdjacentHTML('afterbegin','<div role="dialog" aria-label="Categoría">Seleccionar Juguetes</div>'));
+  assert((await capturarCamposMarketplace(page,draft,accepts))?.[0]===255);
+  await page.evaluate(()=>document.querySelector('[role=dialog]').remove());
+
+
   assert.equal(await capturarCamposMarketplace(page,draft,()=>false),null);
   await page.getByLabel('Título').fill('otro producto');
   assert.equal(await capturarCamposMarketplace(page,draft,accepts),null);

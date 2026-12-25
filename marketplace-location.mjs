@@ -1,4 +1,4 @@
-/** Lee únicamente filtros visibles de Marketplace en la pestaña activa; nunca inicia ni navega. */
+/** Lee filtros visibles de la sesión Marketplace; si faltan, usa solo un target temporal de fondo autorizado. Nunca inicia Chrome ni altera otra pestaña. */
 export function esVistaFiltrosMarketplace(value) {
  try {
   const u=new URL(value);
@@ -121,7 +121,7 @@ export function controlesUbicacionVisibles(conDiagnostico=false) {
  if(out.length>40){out.length=0;return resultado('demasiados_controles');}
  return resultado(out.length?'controles':counts.contextualizados?'sin_ciudad':counts.visibles?'sin_contexto':counts.candidatos?'control_no_visible':'sin_control');
 }
-export async function leerUbicacionMarketplaceSinArrancar(browser,{timeoutMs=1500,conDiagnostico=false}={}) {
+export async function leerUbicacionMarketplaceSinArrancar(browser,{timeoutMs=1500,conDiagnostico=false,permitirLecturaIndependiente=false}={}) {
  const salida=(ubicacion,razon,counts)=>conDiagnostico?{ubicacion,diagnostico:{razon,...(counts?{counts}: {})}}:ubicacion;
  if(!browser?.ready||browser.pending>0)return salida(null,'monitor_no_disponible');
  const activa=browser.page;
@@ -133,7 +133,35 @@ export async function leerUbicacionMarketplaceSinArrancar(browser,{timeoutMs=150
   return candidatas.length===1?candidatas[0]:null;
  };
  const page=elegir();
- if(!page&&activa&&!activa.isClosed())return salida(null,'ruta_no_apta');
+ if(!page&&activa&&!activa.isClosed()){
+  const candidatas=browser.context?.pages?.().filter(p=>!p.isClosed()&&esVistaFiltrosMarketplace(p.url()))||[];
+  if(candidatas.length===0&&permitirLecturaIndependiente&&typeof browser.withMarketplaceLocationPage==='function'){
+   const resultado=await browser.withMarketplaceLocationPage(async(p,alive)=>{
+    if(!esVistaFiltrosMarketplace(p.url())||!alive())return salida(null,'ruta_no_apta');
+    // Consent firmado para la misma cuenta, no cambia pestaña activa. Espera
+    // breve al DOM React, sin clics ni inferencias por URL/perfil/ubicación GPS.
+    const fin=Date.now()+timeoutMs;
+    const urlInicial=p.url();let cambio=false;const invalidar=()=>{cambio=true;};
+    p.on('framenavigated',invalidar);p.on('close',invalidar);
+    let datos;try{
+    do{
+     if(cambio||!alive()||p.isClosed()||p.url()!==urlInicial)return salida(null,'navegacion_o_control_cambio');
+     const restante=Math.max(1,fin-Date.now());let reloj;
+     try{datos=await Promise.race([p.evaluate(controlesUbicacionVisibles,{pestanaFondo:true}),new Promise(resolve=>{reloj=setTimeout(()=>resolve(null),restante)})]);}finally{clearTimeout(reloj);}
+     if(!datos)return salida(null,'timeout');
+     const resultado=clasificarUbicacionControl(Array.isArray(datos)?datos:datos.controles);
+     if(cambio||!alive()||p.isClosed()||p.url()!==urlInicial)return salida(null,'navegacion_o_control_cambio');
+     if(resultado.ubicacion||resultado.razon==='ambiguo')return salida(resultado.ubicacion,resultado.razon);
+     if(datos.razon==='modal_visible')return salida(null,'modal_visible');
+     if(Date.now()<fin)await new Promise(r=>setTimeout(r,100));
+    }while(Date.now()<fin);
+    return salida(null,'sin_control');
+    }finally{p.off('framenavigated',invalidar);p.off('close',invalidar);}
+   });
+   return resultado??salida(null,'lectura_independiente_no_disponible');
+  }
+  return salida(null,'ruta_no_apta');
+ }
  if(!page||page.isClosed()||typeof page.on!=='function'||typeof page.off!=='function')return salida(null,'pestana_no_disponible');
  const url=page.url();
  if(!esVistaFiltrosMarketplace(url))return salida(null,'ruta_no_apta');
@@ -163,7 +191,7 @@ export async function resolverConsultaUbicacionMarketplace(input,{verificarVenta
    return {status:409,body:{ok:false,estado:'no_verificada'}};
  bloquear();
  try{
-  const {ubicacion,diagnostico}=await leerUbicacionMarketplaceSinArrancar(browser,{conDiagnostico:true});
+  const {ubicacion,diagnostico}=await leerUbicacionMarketplaceSinArrancar(browser,{conDiagnostico:true,permitirLecturaIndependiente:true});
   if(estado.mode!=='agent'||estado.activeTaskId)return {status:200,body:{ok:false,estado:'no_verificada',diagnostico:{razon:'navegacion_o_control_cambio'}}};
   if(!ubicacion)return {status:200,body:{ok:false,estado:'no_verificada',diagnostico}};
   return {status:200,body:{ok:true,estado:'observada',tenantId,fuente:'filtro_marketplace_visible',ubicacion}};

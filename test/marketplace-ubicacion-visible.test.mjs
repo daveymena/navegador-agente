@@ -23,3 +23,9 @@ test('reutiliza solo la ciudad confirmada tanto por el campo como por la vista p
   assert.equal(await ciudadVisibleDeFichaMarketplace(formulario('Cali', cali, 2)), undefined);
   assert.equal(await ciudadVisibleDeFichaMarketplace(formulario('Cali', cali, 1, 'true')), undefined);
 });
+test('campo + vista previa admiten nombres exactos con departamento colombiano, no otro país',async()=>{
+ const cali='Vista previa\nProducto\nPublicado hace un momento en Santiago de Cali, Valle del Cauca, Colombia\nDetalles';
+ assert.equal(await ciudadVisibleDeFichaMarketplace(formulario('Cali, Valle del Cauca',cali)),'Cali, Valle del Cauca');
+ assert.equal(await ciudadVisibleDeFichaMarketplace(formulario('Cali, México',cali)),undefined);
+ assert.equal(await ciudadVisibleDeFichaMarketplace(formulario('Cali, Valle del Cauca','Vista previa\nProducto\nPublicado hace un momento en Calixto\nDetalles')),undefined);
+});

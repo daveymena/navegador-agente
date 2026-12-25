@@ -1,3 +1,4 @@
+import {ciudadClaveColombia,ciudadOpcionExacta} from "./marketplace-city-key.mjs";
 import { createHash, randomUUID } from 'node:crypto';
 
 const normalize = v => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase().replace(/\s+/g, ' ');
@@ -220,43 +221,56 @@ export async function capturarCamposMarketplace(page,draft,accepts=isMarketplace
   const title=await campo(L.title),price=await campo(L.price);
   if(!title||!price)return null;
   if(![ '',draft.title ].includes(await valueOf(title))||!['',String(draft.price)].includes(String(await valueOf(price)).replace(/[^0-9]/g,'')))return null;
-  const boxes=await Promise.all([title,price].map(loc=>loc.evaluate(el=>{
-   const r=el.getBoundingClientRect();const top=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
-   if(!r.width||!r.height||r.top<0||r.left<0||r.bottom>innerHeight||r.right>innerWidth||!(top===el||el.contains(top)))return null;
-   return {x:r.x,y:r.y,w:r.width,h:r.height};
-  })));
-  if(boxes.some(b=>!b))return null;
-  const viewport=await page.evaluate(()=>{
-   const visible=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width&&r.height&&s.visibility==='visible'&&s.display!=='none'&&Number(s.opacity)>0};
-   return [...document.querySelectorAll('[role=dialog],[aria-modal=true],dialog[open]')].some(visible)?null:{w:innerWidth,h:innerHeight,scrollX,scrollY};
-  });
-  if(!viewport||!accepts(page.url()))return null;
-  let x=Math.max(0,Math.floor(Math.min(...boxes.map(b=>b.x))-8)),y=Math.max(0,Math.floor(Math.min(...boxes.map(b=>b.y))-18));
-  let right=Math.min(viewport.w,Math.ceil(Math.max(...boxes.map(b=>b.x+b.w))+8)),bottom=Math.min(viewport.h,Math.ceil(Math.max(...boxes.map(b=>b.y+b.h))+8));
-  if(right-x>700||bottom-y>480||right-x<50||bottom-y<40)return null;
-  // Si ambos campos pertenecen al mismo formulario semántico, mostrar
-  // su panel acotado (incluidas las otras etapas visibles) sin salir de él.
-  // Si no hay un único formulario verificable, conservar solo los campos
-  // exactos; jamás sustituirlo por body/main/pantalla global.
-  const priceHandle=await price.elementHandle({timeout:300});
+  // Los campos pueden quedar fuera del viewport durante la carga de fotos o
+  // mientras Atlas baja. Su identidad sigue siendo verificable en el DOM.
+  const priceHandle=await price.elementHandle({timeout:500});
   try{
-   const area=await title.evaluate((el,other)=>{
-    const form=el.closest('form,[role=form]');
-    if(!form||!other||other.closest('form,[role=form]')!==form||form.querySelector('[role=log],[role=feed],article,[role=article],input[type=password]'))return null;
+   const medir=()=>title.evaluate((el,other)=>{
+    if(!other)return null;
+    const visible=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width&&r.height&&s.visibility==='visible'&&s.display!=='none'&&Number(s.opacity)>0};
+    // Nunca capturar login, chats, feed, notificaciones o un diálogo ajeno.
+    if([...document.querySelectorAll('input[type=password],[role=log],[role=feed]')].some(visible))return null;
+    const camposExactos=()=>{
+      // Compatibilidad con formularios legacy sin contenedor semántico:
+      // solo el pequeño rectángulo de los dos campos verificables.
+      if([...document.querySelectorAll('[role=dialog],[aria-modal=true],dialog[open]')].some(visible))return null;
+      const boxes=[el,other].map(e=>{const r=e.getBoundingClientRect(),top=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return r.width&&r.height&&r.top>=0&&r.left>=0&&r.bottom<=innerHeight&&r.right<=innerWidth&&(top===e||e.contains(top))?r:null;});
+      if(boxes.some(x=>!x))return null;
+      const x=Math.max(0,Math.floor(Math.min(...boxes.map(r=>r.x))-8)),y=Math.max(0,Math.floor(Math.min(...boxes.map(r=>r.y))-18));
+      const right=Math.min(innerWidth,Math.ceil(Math.max(...boxes.map(r=>r.right))+8)),bottom=Math.min(innerHeight,Math.ceil(Math.max(...boxes.map(r=>r.bottom))+8));
+      return right-x>=50&&bottom-y>=40&&right-x<=700&&bottom-y<=480?{x:x+scrollX,y:y+scrollY,width:right-x,height:bottom-y}:null;
+    };
+    let form=el.closest('form,[role=form]');
+    if(!form||other.closest('form,[role=form]')!==form){
+      // Facebook usa un compositor sin <form>. Solo aceptar un ancestro
+      // semántico principal compartido, no body ni la pantalla global.
+      form=el.closest('main,[role=main]');
+      if(!form||other.closest('main,[role=main]')!==form)return camposExactos();
+    }
+    if(form.querySelector('[role=log],[role=feed],article,[role=article],input[type=password],iframe'))return camposExactos();
+    // Un selector nativo inequívoco del mismo compositor sí es parte de
+    // la tarea. Los diálogos sin identidad o portales externos se ocultan.
+    const dialogos=[...document.querySelectorAll('[role=dialog],[aria-modal=true],dialog[open]')].filter(visible);
+    for(const d of dialogos){
+      const label=(d.getAttribute('aria-label')||'').trim();
+      if(!form.contains(d)||! /^(categor[ií]a|category|estado|condici[oó]n|condition|ubicaci[oó]n|location)$/i.test(label)||d.querySelector('input[type=password],[role=log],[role=feed],article,iframe'))return null;
+    }
+
     const r=form.getBoundingClientRect();
-    if(r.width>700||r.width<50||r.height<40)return null;
     const x=Math.max(0,Math.ceil(r.left)),y=Math.max(0,Math.ceil(r.top)),right=Math.min(innerWidth,Math.floor(r.right)),bottom=Math.min(innerHeight,Math.floor(r.bottom));
-    if(right-x<50||bottom-y<40||bottom-y>700)return null;
+    if(right-x<50||bottom-y<40)return null;
+    // El recorte abarca todo el compositor visible, incluyendo foto/preview,
+    // sin desplazar la página ni capturar contenido situado fuera del formulario.
     for(const cx of [x+2,(x+right)/2,right-2])for(const cy of [y+2,(y+bottom)/2,bottom-2]){
      const top=document.elementFromPoint(cx,cy);if(!top||!form.contains(top))return null;
     }
-    return {x,y,right,bottom};
+    return {x:x+scrollX,y:y+scrollY,width:right-x,height:bottom-y};
    },priceHandle);
-   if(area){({x,y,right,bottom}=area);}
+   const area=await medir();if(!area||!accepts(page.url()))return null;
+   const frame=await page.screenshot({type:'jpeg',quality:40,timeout:1600,scale:'css',clip:area});
+   if(!accepts(page.url())||JSON.stringify(await medir())!==JSON.stringify(area))return null;
+   return frame;
   }finally{await priceHandle?.dispose().catch(()=>{});}
-  if(!accepts(page.url()))return null;
-  // Acotado al formulario verificado o rectángulo de sus campos exactos.
-  return await page.screenshot({type:'jpeg',quality:50,timeout:700,scale:'css',clip:{x:x+viewport.scrollX,y:y+viewport.scrollY,width:right-x,height:bottom-y}});
  }catch{return null;}
 }
 
@@ -841,9 +855,7 @@ async function bodyText(page) { return await page.locator('body').innerText().ca
 // Keep an exact city match (Cali is not Mexicali or a borough).
 const CITY_LABEL = /^(ubicaci[oó]n|location|ciudad|city)$/i;
 export function cityKey(value) {
-  if (typeof value !== 'string') return null;
-  const key = normalize(value);
-  return key && key.length <= 100 && /^[a-z0-9][a-z0-9 .,'-]*$/.test(key) ? key : null;
+  return ciudadClaveColombia(value);
 }
 function oneCity(text, city) {
   return cityKey(text) === city;
@@ -913,8 +925,8 @@ async function selectMarketplaceCity(page, city, requested, alive) {
   const exact = [];
   for (let i = 0; i < await options.count(); i++) {
     const opt = options.nth(i);
-    const label = ((await opt.innerText().catch(() => '')).trim().split(/\r?\n/)[0] || '').trim();
-    if (oneCity(label, city)) exact.push(opt);
+    const label = await opt.innerText().catch(() => '');
+    if (ciudadOpcionExacta(label, city)) exact.push(opt);
   }
   if (exact.length !== 1 || !alive()) return false;
   await exact[0].click({ timeout: 1800 });

@@ -191,6 +191,7 @@ export class BrowserController {
     this.browserStatus = 'detenido';
     this.lastBrowserError = '';
     this.recovering = null;
+    this.marketplaceLocationOpening = false;
   }
 
   jobTimeoutMs() {
@@ -476,7 +477,7 @@ export class BrowserController {
     this.context = context;
     this.closed = false;
     context.on('page', page => {
-      this.registerPage(page, { activate: true });
+      this.registerPage(page, { activate: !this.marketplaceLocationOpening });
       this.sync();
     });
     context.on('close', () => {
@@ -509,6 +510,46 @@ export class BrowserController {
     } catch {}
     await this.sync();
     return this;
+  }
+
+  // Target creado en BACKGROUND por Chromium, dentro del contexto autenticado
+  // actual. Nunca seleccionar, cambiar foco, restaurar geolocalización, ni
+  // cerrar una pestaña que no sea el target recién creado.
+  async withMarketplaceLocationPage(read) {
+    const context=this.context,active=this.page,activeId=this.activeId;
+    if(!context||!active||this.pending>0||this.marketplaceLocationOpening||!this.config.allowExternal)return null;
+    this.marketplaceLocationOpening=true;
+    let cdp,targetId,page;
+    const alive=()=>this.context===context&&this.page===active&&this.activeId===activeId&&!active.isClosed()&&this.pending===0;
+    try{
+      cdp=await context.newCDPSession(active);
+      const {targetInfo}=await cdp.send('Target.getTargetInfo');
+      if(!alive())return null;
+      const prev=new Set(context.pages());
+      const target=await cdp.send('Target.createTarget',{url:'about:blank',background:true,...(targetInfo?.browserContextId?{browserContextId:targetInfo.browserContextId}:{})});
+      targetId=target.targetId;
+      const until=Date.now()+1000;
+      do{
+        for(const candidate of context.pages()){
+          if(prev.has(candidate)||candidate.isClosed())continue;
+          const probe=await context.newCDPSession(candidate);
+          try{const info=await probe.send('Target.getTargetInfo');if(info.targetInfo?.targetId===targetId){page=candidate;break;}}
+          finally{await probe.detach().catch(()=>{});}
+        }
+        if(!page)await new Promise(r=>setTimeout(r,50));
+      }while(!page&&alive()&&Date.now()<until);
+      if(!page||!alive())return null;
+      // El evento puede no haberse emitido todavía; registro sin activación.
+      this.registerPage(page,{activate:false});
+      try{await page.goto('https://www.facebook.com/marketplace/',{waitUntil:'domcontentloaded',timeout:2500});}catch{}
+      if(!alive()||page.isClosed())return null;
+      return await read(page,alive);
+    }catch{return null;}
+    finally{
+      if(targetId&&cdp)await cdp.send('Target.closeTarget',{targetId}).catch(async()=>{if(page&&!page.isClosed())await page.close().catch(()=>{});});
+      if(cdp)await cdp.detach().catch(()=>{});
+      this.marketplaceLocationOpening=false;
+    }
   }
 
   async ensure() {

@@ -239,3 +239,14 @@ test('Marketplace: no publica si Siguiente cambia la ciudad confirmada', { skip 
     assert.deepEqual(await clicks(t.page), { sig: 1, pub: 0 });
   } finally { await t.close(); }
 });
+
+test('Cali con departamento verificado en campo y vista previa no reescribe ni elige de nuevo', {skip}, async()=>{
+ const t=await setup('ok');const ledger=memLedger();
+ try{
+  await t.page.locator('#ciudad').evaluate(el=>{el.value='Santiago de Cali, Valle del Cauca';window.cityWrites=0;el.addEventListener('input',()=>window.cityWrites++);});
+  await t.page.locator('#ciudadPreview').evaluate(el=>{el.textContent='Publicado hace unos segundos en Cali, Valle del Cauca, Colombia';});
+  const r=await publishMarketplaceDraft(t.page,exp(),{accepts:t.accepts,fixtureOrigin:new URL(t.page.url()).origin,ledger,waitMs:6000});
+  assert.equal(r.published,true,JSON.stringify(r));
+  assert.equal(await t.page.evaluate(()=>window.cityWrites),0);
+ }finally{await t.close();}
+});
