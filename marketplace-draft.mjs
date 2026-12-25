@@ -150,7 +150,7 @@ async function selectExact(page, path, info = {}, alive = () => true, exactOnly 
   const final = normalize(path.at(-1));
   const selected = await selectedCategory(combo);
   if (selected === null && await combo.getAttribute('aria-expanded') !== 'true') return false;
-  if (selected === final) return true;
+  if (selected === final) { if(exactOnly)info.chosen=selected; return true; }
   // Reintento tras un ajuste: la categoría ya elegida es la única opción equivalente a la pedida.
   if (!exactOnly && selected && !/^(category|condition|categoria|estado|selecciona.*|select.*|elige.*)$/.test(selected) && resolveOption(path.at(-1), [selected])?.fuzzy) { info.chosen = selected; return true; }
   if (selected && !/^(category|condition|categoria|estado|selecciona.*|select.*|elige.*)$/.test(selected)) {
@@ -194,7 +194,9 @@ async function selectExact(page, path, info = {}, alive = () => true, exactOnly 
     }
   }
   const expectedFinal = info.chosen ? normalize(info.chosen) : final;
-  return verifyWait(current, actual => actual === expectedFinal);
+  const verificado=await verifyWait(current, actual => actual === expectedFinal);
+  if(verificado&&exactOnly)info.chosen=expectedFinal;
+  return verificado;
 }
 
 const L = {
@@ -305,7 +307,7 @@ export async function verifyMarketplacePhotos(page, count, stillHere, { waitMs =
 
 // Prueba de la ficha abierta: no abre pestañas, no pulsa y no envía archivos.
 const resumeData = (draft, owner) => JSON.stringify([owner, draft.productId, draft.title, draft.price,
-  draft.description, draft.category, draft.condition, draft.photosSource, draft.categoryFallbacks ?? []]);
+  draft.description, draft.category, draft.condition, draft.photosSource, draft.categoryFallbacks ?? null]);
 function validResumeDraft(draft) {
   return Number.isSafeInteger(draft?.productId) && draft.productId > 0
     && typeof draft.title === 'string' && draft.title.length > 0 && draft.title.length <= 180
@@ -456,7 +458,7 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
     || !draft.title || !Number.isSafeInteger(draft.price) || draft.price < 1 || !draft.description
     || !Array.isArray(draft.category) || !draft.category.length || !draft.condition
     || !Array.isArray(files) || !files.length) return failure('datos', 'Faltan datos o fotos de la ficha.');
-  const identity = JSON.stringify([draft.productId, draft.title, draft.price, draft.description, draft.category, draft.condition, files.map(f => f.hash), owner ?? null, draft.photosSource ?? null, draft.categoryFallbacks ?? []]);
+  const identity = JSON.stringify([draft.productId, draft.title, draft.price, draft.description, draft.category, draft.condition, files.map(f => f.hash), owner ?? null, draft.photosSource ?? null, draft.categoryFallbacks ?? null]);
   let saved = memory.get(page);
   if (resumeOnly) {
     const state = await inspectMarketplaceDraft(page, draft, files.length, { accepts, alive, owner });
@@ -481,7 +483,7 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
       ['titulo', () => writeField(page, L.title, draft.title)],
       ['precio', () => writeField(page, L.price, String(draft.price), (a,b) => a.replace(/[^0-9]/g, '') === b)],
       ['categoria', async () => {
-        if (await selectExact(page, draft.category, catInfo, routeStillValid, !!draft.categoryFallbacks?.length)) return true;
+        if (await selectExact(page, draft.category, catInfo, routeStillValid, Array.isArray(draft.categoryFallbacks))) return true;
         if (!routeStillValid() || !catInfo.available) return false;
         const observed = new Set(catInfo.available.map(normalize));
         const alternate = draft.categoryFallbacks?.find(name => observed.has(normalize(name)));
@@ -630,23 +632,31 @@ async function anuncioEnListado(page, title, fixtureOrigin) {
 // el título, el precio o el aviso en cualquier lugar de la página.
 const EXACT_TOAST = /^(?:anuncio publicado|listing published)[.!]?$/i;
 const exactToastIn = text => String(text || '').split(/\r?\n/).some(line => EXACT_TOAST.test(line.trim()));
-function diaColombia(date) {
+function diaEnZona(date,timeZone='America/Bogota') {
   const d = new Date(date);
   if (!Number.isFinite(d.getTime())) return null;
-  const parts = new Intl.DateTimeFormat('es-CO', {timeZone:'America/Bogota',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(d);
+  const parts = new Intl.DateTimeFormat('es-CO', {timeZone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(d);
   return Object.fromEntries(parts.filter(p=>['year','month','day'].includes(p.type)).map(p=>[p.type,Number(p.value)]));
 }
-export function fechaPublicacionReciente(line, at, observadoAt=new Date().toISOString()) {
-  const dia = diaColombia(at);
-  const n = normalize(line);
-  if (!dia || !/^disponible · publicad[oa] (?:el |hoy)/.test(n)) return false;
-  if (n === 'disponible · publicado hoy' || n === 'disponible · publicada hoy') {
-    const hoy=diaColombia(observadoAt);return Boolean(hoy&&hoy.day===dia.day&&hoy.month===dia.month&&hoy.year===dia.year);
-  }
-  const m = /^disponible · publicad[oa] el (\d{1,2})[\/.-](\d{1,2})(?:[\/.-](\d{4}))?$/.exec(n);
-  return Boolean(m && Number(m[1])===dia.day && Number(m[2])===dia.month && (!m[3] || Number(m[3])===dia.year));
+export function fechaPublicacionReciente(line, at, observadoAt=new Date().toISOString(), {toastFresco=false}={}) {
+  const n=normalize(line), elapsed=Date.parse(observadoAt)-Date.parse(at);
+  if(!Number.isFinite(elapsed)||elapsed<0||!/^disponible · publicad[oa] (?:el |hoy)/.test(n))return false;
+  // La interfaz de Facebook puede mostrar el día UTC mientras el negocio
+  // usa Colombia. No se acepta el día siguiente por cercanía al calendario:
+  // debe corresponder exactamente al instante del clic en alguna de ambas
+  // zonas, con el toast ligado al intento y dentro de la ventana de evidencia
+  // de dos horas ya utilizada para revisar la antigüedad del detalle.
+  if(toastFresco&&elapsed>7200_000)return false;
+  const zonas=toastFresco?['America/Bogota','UTC']:['America/Bogota'];
+  const m=/^disponible · publicad[oa] el (\d{1,2})[\/.-](\d{1,2})(?:[\/.-](\d{4}))?$/.exec(n);
+  const mismo=(a,b)=>Boolean(a&&b&&a.day===b.day&&a.month===b.month&&a.year===b.year);
+  return zonas.some(zona=>{
+    const dia=diaEnZona(at,zona);if(!dia)return false;
+    if(n==='disponible · publicado hoy'||n==='disponible · publicada hoy')return mismo(dia,diaEnZona(observadoAt,zona));
+    return Boolean(m&&Number(m[1])===dia.day&&Number(m[2])===dia.month&&(!m[3]||Number(m[3])===dia.year));
+  });
 }
-export async function tarjetaRevisionSinEnlace(page, expected, at, observadoAt) {
+export async function tarjetaRevisionSinEnlace(page, expected, at, observadoAt, {toastFresco=false}={}) {
   if(EXACT_TOAST.test(expected.title.trim()))return null;
   const card = await page.evaluate(({titulo, precio}) => {
     const norm = v => String(v||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toLowerCase().replace(/\s+/g,' ');
@@ -681,7 +691,7 @@ export async function tarjetaRevisionSinEnlace(page, expected, at, observadoAt) 
     }
     return null;
   },{titulo:normalize(expected.title),precio:expected.price}).catch(()=>null);
-  return card && fechaPublicacionReciente(card.fecha, at, observadoAt) ? card : null;
+  return card && fechaPublicacionReciente(card.fecha, at, observadoAt,{toastFresco}) ? card : null;
 }
 // Modal de la ficha ya abierta: lectura solamente. El título, precio,
  // ciudad, estado y reloj deben pertenecer a la misma ficha.
@@ -739,8 +749,8 @@ export async function consultarReciboMarketplace(page, expected, {ledger, owner,
   const at=receipt.intentoAt||receipt.at;
   let url;try{url=new URL(page.url());}catch{return none();}
   if((url.origin!=='https://www.facebook.com'&&url.origin!==fixtureOrigin)||!SELLER_LIST_URL.test(url.pathname))return none();
-  const card=await tarjetaRevisionSinEnlace(page,expected,at,now());
-  if(bound&&receipt.toastFresco===true&&card)return {confirmado:true,estado:'en_revision',evidencia:'Recibo de toast fresco y tarjeta exacta del día',intentoAt:at};
+  const card=bound&&receipt.toastFresco===true?await tarjetaRevisionSinEnlace(page,expected,at,now(),{toastFresco:true}):null;
+  if(card)return {confirmado:true,estado:'en_revision',evidencia:'Recibo de toast fresco y tarjeta exacta del día',intentoAt:at};
   // El recibo histórico no guardaba el aviso. No se convierte automáticamente
   // en éxito por una tarjeta posterior: el usuario puede revisar el detalle.
   const modal=await detalleRevisionVisible(page,expected,at,now());
@@ -963,7 +973,7 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
     const sellerList = SELLER_LIST_URL.test(pathname);
     const card = sellerList ? await anuncioEnListado(page, expected.title, fixtureOrigin) : null;
     const errNow = PUBLISH_ERROR.exec(after);
-    if (sellerList && toastFresco && !errNow && await tarjetaRevisionSinEnlace(page,expected,intentoAt)) {
+    if (sellerList && toastFresco && !errNow && await tarjetaRevisionSinEnlace(page,expected,intentoAt,now(),{toastFresco:true})) {
       const evidencia = 'Anuncio publicado · tarjeta exacta con revisión y fecha de hoy';
       guardarResultado({estado:'en_revision',evidencia,at:now()});
       await cerrarObservacionToast(page,tokenToast);

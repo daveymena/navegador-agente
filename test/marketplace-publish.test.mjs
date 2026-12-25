@@ -21,7 +21,7 @@ const page1 = mode => '<!doctype html><meta charset=utf-8><title>Crear publicaci
   ' if(mode==="ok"){history.pushState({},"","/marketplace/item/123456");document.body.innerHTML="<main><h1>Peluche de prueba</h1><p>Tu anuncio se publicó en Marketplace.</p></main>";}' +
   ' else if(mode==="seller"){history.pushState({},"","/marketplace/you/selling");document.getElementById("res").innerHTML="<h2>Peluche de prueba</h2><p>Publicación publicada</p><article>Otro anuncio: pendiente de revisión.</article>";}' +
   ' else if(mode==="seller-review"){history.pushState({},"","/marketplace/you/selling");document.getElementById("res").innerHTML="<article><h2>Peluche de prueba</h2><p>Publicación publicada</p><p>Esta publicación se está revisando.</p><a href=/marketplace/item/123456>Ver anuncio</a></article>";}' +
-  ' else if(mode.startsWith("generic")){history.pushState({},"","/marketplace/you/selling");const title=mode==="generic-wrong-title"?"Otro título":"Peluche de prueba";const price=mode==="generic-wrong-price"?"$ 90 000":"$ 89 000";const date=mode==="generic-old"?"Publicado el 01/01":"Publicado hoy";const badge=mode==="generic-wrong-badge"?"Borrador":"Esta publicación se está revisando.";const card="<div class=fb-card><div>"+badge+"</div><div><span>"+title+"</span></div><div>"+price+"</div><div>Disponible · "+date+"</div><div>Publicado en Marketplace · 0 clics en la publicación</div><div><button>Marcar como agotado</button><button>Promocionar publicación</button><button>Compartir</button></div></div>";document.body.innerHTML="<div id=seller>"+card+(mode==="generic-duplicate"?card:"")+"</div>";if(mode!=="generic-no-toast"){const toast=document.createElement("div");toast.id="toast";toast.innerText="Anuncio publicado";document.body.append(toast);setTimeout(()=>toast.remove(),90);}}' +
+  ' else if(mode.startsWith("generic")){history.pushState({},"","/marketplace/you/selling");const title=mode==="generic-wrong-title"?"Otro título":"Peluche de prueba";const price=mode==="generic-wrong-price"?"$ 90 000":"$ 89 000";const date=mode==="generic-old"?"Publicado el 01/01":mode==="generic-utc"?"Publicado el 25/12":"Publicado hoy";const badge=mode==="generic-wrong-badge"?"Borrador":"Esta publicación se está revisando.";const card="<div class=fb-card><div>"+badge+"</div><div><span>"+title+"</span></div><div>"+price+"</div><div>Disponible · "+date+"</div><div>Publicado en Marketplace · 0 clics en la publicación</div><div><button>Marcar como agotado</button><button>Promocionar publicación</button><button>Compartir</button></div></div>";document.body.innerHTML="<div id=seller>"+card+(mode==="generic-duplicate"?card:"")+"</div>";if(mode!=="generic-no-toast"){const toast=document.createElement("div");toast.id="toast";toast.innerText="Anuncio publicado";document.body.append(toast);setTimeout(()=>toast.remove(),90);}}' +
   ' else if(mode==="review"){history.pushState({},"","/marketplace/item/123456");document.body.innerHTML="<main><h1>Peluche de prueba</h1><p>Tu publicación está en revisión.</p></main>";}' +
   ' else if(mode==="error"){document.getElementById("res").textContent="Algo salió mal. No se pudo publicar tu anuncio.";}' +
   ' },400);}' +
@@ -169,6 +169,15 @@ test('listado genérico: toast fresco transitorio + tarjeta exacta sin URL admit
   assert.equal((await publishMarketplaceDraft(t.page,exp(),{accepts:t.accepts,fixtureOrigin:new URL(t.page.url()).origin,ledger})).repetido,true);
   assert.equal((await clicks(t.page)).pub,1);
  }finally{await t.close();}
+});
+test('toast fresco y tarjeta exacta: Facebook muestra día UTC después de las 19:00 COL, una sola pulsación',{skip},async()=>{
+ const t=await setup('generic-utc');const ledger=memLedger();
+ try {
+  const now=()=> '2026-12-25T04:05:00Z';
+  const r=await publishMarketplaceDraft(t.page,exp(),{accepts:t.accepts,fixtureOrigin:new URL(t.page.url()).origin,ledger,now,waitMs:2000});
+  assert.equal(r.estado,'en_revision',JSON.stringify(r));assert.equal(r.url,undefined);
+  assert.equal(ledger.get('turno-abc123:429').toastFresco,true);assert.equal((await clicks(t.page)).pub,1);
+ } finally{await t.close();}
 });
 for(const mode of ['generic-wrong-title','generic-wrong-price','generic-old','generic-wrong-badge','generic-no-toast','generic-duplicate']) test('listado genérico: mantiene incierta '+mode,{skip},async()=>{
  const t=await setup(mode);const ledger=memLedger();
