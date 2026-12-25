@@ -188,6 +188,7 @@ export function validarPedidoSocial(cmd, { allowHttpOrigin = null } = {}) {
   if (typeof cmd.huella !== 'string' || !/^[0-9a-f]{64}$/.test(cmd.huella)) return mal('La huella no es válida.');
   const esperada = huellaSocial({ aprobacion: cmd.aprobacion, caption: cmd.caption, network: cmd.network, productId: cmd.productId });
   if (!hexIgual(esperada, cmd.huella)) return mal('La huella no coincide con el producto, la red y el texto.');
+  if(cmd.network==='tiktok'&&cmd.disclosure!=='own_brand')return mal('Falta aprobación explícita de divulgación comercial propia de TikTok.');
   if(cmd.network==='tiktok'&&(!usuarioTikTok(cmd.destination)||cmd.chat))return mal('Confirma la cuenta exacta de TikTok antes de publicar.');
   for (const campo of ['destination', 'chat']) {
     if(cmd.network==='tiktok')continue;
@@ -198,6 +199,7 @@ export function validarPedidoSocial(cmd, { allowHttpOrigin = null } = {}) {
     productId: cmd.productId, network: cmd.network, caption: cmd.caption, price: cmd.price, currency: cmd.currency,
     link: cmd.link, media, privacy: cmd.privacy, aprobacion: cmd.aprobacion, huella: cmd.huella,
   };
+  if(cmd.network==='tiktok')command.disclosure=cmd.disclosure;
   if (typeof cmd.destination === 'string' && cmd.destination) command.destination = cmd.destination;
   if (typeof cmd.chat === 'string' && cmd.chat) command.chat = cmd.chat;
   return { ok: true, command };
@@ -640,6 +642,27 @@ async function fijarPrivacidad(page, privacy,soloLeer=false) {
   return false;
 }
 
+// TikTok requires promotional content disclosure even for your own business.
+// Only exact native controls. Never authorize ads or third-party partnerships.
+async function verificarDivulgacionTikTok(page, command, alive, soloLeer=false) {
+  if(command.disclosure!=='own_brand'||!alive())return false;
+  const unico=async(roles,name)=>{
+    const items=[];for(const role of roles){const loc=page.getByRole(role,{name}).filter({visible:true});for(let i=0;i<await loc.count();i++)items.push(loc.nth(i));}
+    return items.length===1?items[0]:null;
+  };
+  const marcado=async(el)=>!!el&&await el.evaluate(n=>n.checked===true||n.getAttribute('aria-checked')==='true'||n.getAttribute('aria-pressed')==='true');
+  const control=()=>unico(['checkbox','switch'],/^(disclose post content|disclose commercial content|divulgar contenido comercial|aviso sobre el contenido|aviso sobre contenido comercial)$/i);
+  let divulgar=await control();
+  if(!divulgar&&!soloLeer){const mas=await botonUnico(page,/^(show more|mostrar m[aá]s)$/i);if(mas.count===1&&mas.enabled&&alive()){await mas.loc.click({timeout:3000});divulgar=await control();}}
+  if(!divulgar)return false;
+  if(!await marcado(divulgar)&&!soloLeer&&alive())await divulgar.click({timeout:3000});
+  if(!await marcado(divulgar))return false;
+  const propia=await unico(['radio','checkbox'],/^(your brand|own brand|tu marca|marca propia)$/i);
+  const tercero=await unico(['radio','checkbox'],/^(branded content|contenido de marca)$/i);
+  if(!propia||!tercero||await marcado(tercero))return false;
+  if(!await marcado(propia)&&!soloLeer&&alive())await propia.click({timeout:3000});
+  return alive()&&await marcado(divulgar)&&await marcado(propia)&&!await marcado(tercero);
+}
 async function prepararTikTok(page, command, files, modo, alive) {
   if (!alive()) return { ok: false, result: fallo('pausa', 'Se pausó el control. No pulsé publicar.') };
   const tabName = modo === 'video' ? /^(video)$/i : /^(fotos|photos|photo)$/i;
@@ -658,6 +681,7 @@ async function prepararTikTok(page, command, files, modo, alive) {
   const pie = await textbox(page, /descripci|caption|a[nñ]ade una|add a caption/i);
   if (!pie || !await escribir(pie, command.caption)) return { ok: false, result: fallo('texto', 'No pude dejar el texto exacto. No pulsé publicar.') };
   if (!await fijarPrivacidad(page, command.privacy)) return { ok: false, result: fallo('privacidad', 'No pude dejar la visibilidad pedida. No pulsé publicar.') };
+  if(!await verificarDivulgacionTikTok(page,command,alive))return {ok:false,result:fallo('divulgacion_comercial','TikTok Studio no confirmó la divulgación de marca propia. Revisa el ajuste nativo. No publiqué.')};
   return { ok: true };
 }
 
@@ -855,6 +879,7 @@ export async function publishSocialPost(page, command, opts = {}) {
 
     if(cmd.network==='tiktok'&&!await cuentaExacta())return fallo('sesion_no_iniciada','La cuenta de TikTok cambió o no está visible. No publiqué.');
     if(cmd.network==='tiktok'&&!await fijarPrivacidad(page,cmd.privacy,true))return fallo('privacidad','La visibilidad aprobada cambió. No publiqué.');
+    if(cmd.network==='tiktok'&&!await verificarDivulgacionTikTok(page,cmd,alive,true))return fallo('divulgacion_comercial','Cambió la divulgación comercial. No publiqué.');
     const boton = await botonUnico(page, BOTON_FINAL[cmd.network]);
     if (boton.count !== 1) return fallo('boton', boton.count > 1 ? 'Hay más de un botón final. No pulsé ninguno.' : 'No encontré el botón final. No pulsé nada.');
     if (!boton.enabled) return fallo('boton', 'El botón final está deshabilitado. No lo pulsé.');

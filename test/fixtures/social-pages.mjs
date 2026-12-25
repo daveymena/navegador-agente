@@ -37,9 +37,11 @@ export function paginaTikTok(mode = 'ok') {
     '<div role="radiogroup" aria-label="Quién puede ver este video">' +
     '<label><input type="radio" name="vis" value="public" checked onclick="window.privacy=\'public\'"> Público</label>' +
     '<label><input type="radio" name="vis" value="private" onclick="window.privacy=\'private\'"> Solo yo</label></div>' +
+    '<label><input type="checkbox" id="disclosure">Disclose post content</label><div id="commercial" hidden><label><input type="radio" name="brand" id="own">Your brand</label><label><input type="radio" name="brand" id="other">Branded content</label></div>' +
     '<button type="button" id="post" onclick="' + reserva + 'window.posts++;publicar()">Publicar</button></div>' +
     '<p id="cnt"></p><input type="password" id="trap-pass" hidden><script>' + contadores + 'window.mode=' + JSON.stringify(mode) + ';' +
     'function modo(m){document.getElementById("videoBox").hidden=m!=="video";document.getElementById("photoBox").hidden=m!=="fotos";document.getElementById("tabVideo").setAttribute("aria-pressed",String(m==="video"));document.getElementById("tabFoto").setAttribute("aria-pressed",String(m==="fotos"))}' +
+    'document.getElementById("disclosure").addEventListener("change",e=>document.getElementById("commercial").hidden=!e.target.checked);' +
     'function listo(n){window.files=n;document.getElementById("cnt").textContent="Archivos · "+n;document.getElementById("editor").hidden=false}' +
     'document.getElementById("vid").addEventListener("change",e=>listo(e.target.files.length));' +
     'document.getElementById("imgs").addEventListener("change",e=>listo(e.target.files.length));' +

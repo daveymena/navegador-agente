@@ -41,6 +41,7 @@ function pedido(over = {}) {
     media: [{ url: origen + '/media/oso.jpg', kind: 'image' }], privacy: 'public', aprobacion: 'plan-abc123', ...over,
   };
   if(command.network==='tiktok'&&command.destination===undefined)command.destination='tienda';
+  if(command.network==='tiktok'&&!Object.hasOwn(over,'disclosure'))command.disclosure='own_brand';
   if (over.media) command.media = over.media;
   command.huella = over.huella || huellaSocial(command);
   return command;
@@ -259,4 +260,9 @@ test('Telegram: chat abierto, canal por t.me, y sin destino no envía', { skip }
     assert.equal(r.reason, 'destino_no_indicado', JSON.stringify(r));
     assert.equal(await vacio.evaluate(() => window.sends), 0);
   } finally { await vacio.close(); }
+});
+
+test('TikTok blocks missing approval and absent disclosure controls', {skip},async()=>{
+ const page=await hoja('/tiktok-no-disclosure',paginaTikTok('ok').replace('Disclose post content','Unknown setting'));
+ try{await page.goto(origen+'/tiktok-no-disclosure');let r=await publicar(page,pedido({network:'tiktok',disclosure:null}),mem(),'/tiktok-no-disclosure');assert.equal(r.estado,'error');assert.equal(await page.evaluate(()=>window.posts),0);r=await publicar(page,pedido({network:'tiktok',media:[{url:origen+'/media/clip.mp4',kind:'video'}]}),mem(),'/tiktok-no-disclosure');assert.equal(r.reason,'divulgacion_comercial');assert.equal(await page.evaluate(()=>window.posts),0);}finally{await page.close();}
 });
