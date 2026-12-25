@@ -34,7 +34,7 @@ test('una ficha ficticia conserva los campos y las fotos, no envía ni duplica a
     assert.equal(paused.ready,false);
     assert.equal(await page.getByLabel('Título').inputValue(),'');
     const result=await prepareMarketplaceDraft(page,draft,[photo],{accepts});
-    assert.deepEqual(result,{ready:true,published:false,step:'revision',files:1,url:page.url()});
+    assert.deepEqual(result,{ready:true,published:false,step:'revision',files:1,url:page.url(),ciudad:undefined});
     assert.equal((await prepareMarketplaceDraft(page,{...draft,productId:36},[photo],{accepts})).ready,false);
     const again = await prepareMarketplaceDraft(page,draft,[photo],{accepts});
     assert.equal(again.ready,true);
