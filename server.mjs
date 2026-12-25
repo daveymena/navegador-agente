@@ -253,7 +253,7 @@ async function ventasBridge(req, res, pathname) {
         const opened = await openMarketplaceForm(page, { target: prueba || MARKETPLACE, accepts, alive: sigueActiva });
         if (!opened.ok) { const { ok, ...r } = opened; return r; }
         if(identidad&&nuevaId&&sigueActiva())vinculo=monitorFicha.iniciar(identidad,grant.sub,page,nuevaId,accepts);
-        const frame=etapa=>etapa?monitorFicha.captura(vinculo,browser,state,etapa,()=>capturarCamposMarketplace(page,draft,accepts)):monitorFicha.invalidar(vinculo);
+        const frame=etapa=>etapa?void monitorFicha.captura(vinculo,browser,state,etapa,()=>capturarCamposMarketplace(page,draft,accepts)):monitorFicha.invalidar(vinculo);
         const r = await prepareMarketplaceDraft(page, draft, files, { accepts, alive: sigueActiva, owner: grant.sub, ...(vinculo?{monitor:frame}:{}) });
         if (nuevaId && r.ready && r.published === false && sigueActiva()) marketplaceTasksInTab.set(page, { productId: draft.productId, tabId: nuevaId, owner: grant.sub });
         else if (nuevaId && r.ready) return { ready: false, published: false, step: 'formulario_nuevo', reason: 'La ficha aislada dejó de estar activa. No publiqué.' };
@@ -297,7 +297,7 @@ async function ventasBridge(req, res, pathname) {
         };
         if (!activa()) return { published: false, step: 'formulario_nuevo', reason: 'La ficha aislada aprobada ya no es la activa. No pulsé Publicar.' };
         if(identidad)vinculo=monitorFicha.retomar(identidad,grant.sub,page,cmd.tabId,accepts);
-        const frame=etapa=>etapa?monitorFicha.captura(vinculo,browser,state,etapa,()=>capturarCamposMarketplace(page,cmd,accepts)):monitorFicha.invalidar(vinculo);
+        const frame=etapa=>etapa?void monitorFicha.captura(vinculo,browser,state,etapa,()=>capturarCamposMarketplace(page,cmd,accepts)):monitorFicha.invalidar(vinculo);
         return publishMarketplaceDraft(page, cmd, {
           accepts, owner: grant.sub, alive: activa, ledger: marketplaceLedger,
           fixtureOrigin: prueba ? new URL(prueba).origin : undefined, ...(vinculo?{monitor:frame}:{}),

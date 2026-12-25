@@ -9,14 +9,16 @@ export function identidadMonitorValida(x) {
 const igual=(a,b)=>identidadMonitorValida(a)&&identidadMonitorValida(b)&&['intentoId','productoId','jobId','leaseOwner'].every(k=>a[k]===b[k]);
 export function crearMonitorFicha() {
  let actual=null;
+ const detener=m=>{if(m?.timer)clearInterval(m.timer);if(m)m.timer=null;};
  const vigente=(m,browser,state,accepts)=>!!m&&actual===m&&!m.invalidado&&m.activo&&state.mode==='agent'&&!state.activeTaskId&&browser.ready&&browser.page===m.page&&browser.activeId===m.tabId&&!m.page.isClosed()&&accepts(m.page.url());
  return {
   iniciar(identity,owner,page,tabId,accepts){
    if(!identidadMonitorValida(identity)||!Number.isSafeInteger(owner)||owner<1||!/^tab-[1-9][0-9]*$/.test(tabId||''))return null;
-   if(actual){actual.page.off('framenavigated',actual.perder);actual.page.off('close',actual.perder);}
-   const m={identity:{...identity},owner,page,tabId,accepts,activo:true,frame:null,invalidado:false};
-   m.perder=()=>{m.invalidado=true;m.frame=null;};
-   page.on('framenavigated',m.perder);page.on('close',m.perder);actual=m;return m;
+   if(actual){detener(actual);actual.page.off('framenavigated',actual.navegacion);actual.page.off('close',actual.perder);}
+   const m={identity:{...identity},owner,page,tabId,accepts,activo:true,frame:null,invalidado:false,timer:null,capturando:false,etapa:null,capturar:null,generacion:0};
+   m.perder=()=>{m.invalidado=true;m.frame=null;detener(m);};
+   m.navegacion=frame=>{if(!frame||!page.mainFrame||frame===page.mainFrame())m.perder();else m.frame=null;};
+   page.on('framenavigated',m.navegacion);page.on('close',m.perder);actual=m;return m;
   },
   retomar(identity,owner,page,tabId,accepts){
    // El segundo tramo (publicar) solo retoma lo registrado en la preparación
@@ -24,23 +26,29 @@ export function crearMonitorFicha() {
    if(!actual||actual.invalidado||!igual(identity,actual.identity)||actual.owner!==owner||actual.page!==page||actual.tabId!==tabId)return null;
    actual.activo=true;actual.frame=null;actual.accepts=accepts;return actual;
   },
-  cerrar(m){if(m&&actual===m){m.activo=false;m.frame=null;}},
+  cerrar(m){if(m&&actual===m){detener(m);m.generacion++;m.activo=false;m.frame=null;m.etapa=null;m.capturar=null;}},
   async captura(m,browser,state,etapa,capturar){
-   if(!m||!ETAPAS_MONITOR.has(etapa))return;
-   m.frame=null;
-   if(!vigente(m,browser,state,m.accepts))return;
-   const url=m.page.url();let cambiado=false;
-   const invalidar=()=>{cambiado=true};
-   m.page.on('framenavigated',invalidar);m.page.on('close',invalidar);
-   try{
-    let timer;
-    const bytes=await Promise.race([Promise.resolve().then(capturar),new Promise(resolve=>{timer=setTimeout(()=>resolve(null),850)})]).finally(()=>clearTimeout(timer));
-    if(!bytes||!Buffer.isBuffer(bytes)||bytes.length<4||bytes.length>240000||bytes[0]!==255||bytes[1]!==216||bytes[2]!==255||cambiado||m.page.url()!==url||!vigente(m,browser,state,m.accepts))return;
-    m.frame={etapa,fecha:Date.now(),jpeg:bytes.toString('base64')};
-   }catch{/* La imagen es opcional, no altera la publicación. */}
-   finally{m.page.off('framenavigated',invalidar);m.page.off('close',invalidar);}
+   if(!m||!ETAPAS_MONITOR.has(etapa)||!vigente(m,browser,state,m.accepts))return;
+   m.etapa=etapa;m.capturar=capturar;
+   const tomar=async()=>{
+    if(m.capturando||!m.capturar||!m.etapa||!vigente(m,browser,state,m.accepts))return;
+    m.capturando=true;
+    const actualEtapa=m.etapa,url=m.page.url(),generacion=m.generacion;let cambiado=false;
+    const invalidar=()=>{cambiado=true};
+    m.page.on('framenavigated',invalidar);m.page.on('close',invalidar);
+    try{
+     let timer;
+     const bytes=await Promise.race([Promise.resolve().then(m.capturar),new Promise(resolve=>{timer=setTimeout(()=>resolve(null),1900)})]).finally(()=>clearTimeout(timer));
+     if(!bytes||!Buffer.isBuffer(bytes)||bytes.length<4||bytes.length>240000||bytes[0]!==255||bytes[1]!==216||bytes[2]!==255||cambiado||m.page.url()!==url||!vigente(m,browser,state,m.accepts)||!m.capturar||m.generacion!==generacion){if(m.generacion===generacion)m.frame=null;return;}
+     // Captura del compositor real; la etapa puede avanzar mientras se dibuja.
+     m.frame={etapa:actualEtapa,fecha:Date.now(),jpeg:bytes.toString('base64')};
+    }catch{m.frame=null;}
+    finally{m.capturando=false;m.page.off('framenavigated',invalidar);m.page.off('close',invalidar);}
+   };
+   if(!m.timer){m.timer=setInterval(()=>void tomar(),900);m.timer.unref?.();}
+   await tomar();
   },
-  invalidar(m){if(m&&actual===m)m.frame=null;},
+  invalidar(m){if(m&&actual===m){detener(m);m.generacion++;m.frame=null;m.etapa=null;m.capturar=null;}},
   perder(){actual?.perder();},
   comprobar(browser,state){if(actual&&(state.mode!=='agent'||state.activeTaskId||browser.page!==actual.page||browser.activeId!==actual.tabId||actual.page.isClosed()||!actual.accepts(actual.page.url())))actual.perder();},
   leer(identity,owner,browser,state,ocupado){
