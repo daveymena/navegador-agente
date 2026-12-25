@@ -89,3 +89,28 @@ test('cambio de título, precio, categoría, estado, descripción, contador y or
  assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'ready');
  }finally{await browser.close();}
 });
+
+test('Marketplace: Añade una foto y selector fuera de la galería; carga tardía de vista previa no altera adjunto',async()=>{
+ const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_EXECUTABLE_PATH,args:['--no-sandbox']});
+ try{
+ const page=await browser.newPage();
+ // Etiqueta singular observada en la ficha real. El input del selector
+ // no es descendiente de la sección, como en una interfaz React con portal.
+ await page.setContent(html(false).replace('Añadir fotos','Añade una foto').replace('<input id=f type=file multiple hidden>','').replace('</section>','</section><input id=f type=file multiple>'));
+ const r=await prepareMarketplaceDraft(page,draft,[file('red')],params);
+ assert.equal(r.ready,true,JSON.stringify(r));
+ assert.equal((await inspectMarketplaceDraft(page,draft,1,params)).state,'ready');
+ await page.evaluate(src=>{const img=new Image(64,64);img.src=src;document.querySelector('#sidebar').append(img);},imgSrc('blue'));
+ await page.locator('#sidebar img').evaluate(el=>el.decode());
+ assert.equal((await inspectMarketplaceDraft(page,draft,1,params)).state,'ready');
+ const etapas=[];
+ const antesDeEnviar=await publishMarketplaceDraft(page,{...draft,city:'Cali',aprobacion:'qa-singular-001'},
+  {...params,ledger:{get:()=>null,set:()=>{throw Error('QA no publica')}},monitor:e=>etapas.push(e)});
+ assert.equal(antesDeEnviar.step,'registro_no_disponible',JSON.stringify(antesDeEnviar));
+ assert.equal(etapas[0],'revision','El monitor debe mostrar la ficha real mientras se revalida');
+ await page.locator('#gallery img').evaluate((el,src)=>{el.src=src;},imgSrc('green'));
+ await page.locator('#gallery img').evaluate(el=>el.decode());
+ assert.equal((await inspectMarketplaceDraft(page,draft,1,params)).state,'blocked');
+ assert.deepEqual(await obs(page),[1,0,0]);
+ }finally{await browser.close();}
+});
