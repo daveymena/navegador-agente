@@ -16,6 +16,7 @@ import { demoFields, demoValues, demoControls, demoEvidence, validatePlan } from
 import { resolverConsultaUbicacionMarketplace } from './marketplace-location.mjs';
 import { prepareMarketplaceDraft, inspectMarketplaceDraft, publishMarketplaceDraft, consultarReciboMarketplace, openMarketplaceForm, isMarketplaceForm, MARKETPLACE, cityKey } from './marketplace-draft.mjs';
 import { crearFuentePantallaPanel } from './panel-frame.mjs';
+import { crearRegistroPreparacion } from './marketplace-prep-status.mjs';
 import { crearMonitorFicha, identidadMonitorValida } from './marketplace-progress.mjs';
 import { crearVerificadorVentas, ventasOrigins, VENTAS_SESSION_MS } from './ventaspro-bridge.mjs';
 import { accionDesdeComando, motivoDeRiesgo, REGLA_SIN_CONFIRMAR } from './atlas-control.mjs';
@@ -29,6 +30,7 @@ let ventasActionRunning = false;
 const marketplaceTasksInTab = new WeakMap();
 const pestañasAccesoRed = new Map();
 const monitorFicha=crearMonitorFicha();
+const registroPreparacion=crearRegistroPreparacion();
 const ventasNavigationOrigins = new Set([
   'https://facebook.com', 'https://www.facebook.com', 'https://m.facebook.com',
   'https://business.facebook.com', 'https://adsmanager.facebook.com',
@@ -160,6 +162,32 @@ async function ventasBridge(req, res, pathname) {
     finally { ventasActionRunning = false; queueMicrotask(worker); }
   }
 
+  // Consulta firmada de la misma preparación, jamás retoma, abre, carga ni
+  // publica. No se acepta el tabId del cliente ni se selecciona otra pestaña.
+  if(pathname==='/api/ventaspro/marketplace-draft-status'&&!req.headers.origin){
+    const input=await readBody(req,8192);
+    const grant=verificarVentas(input?.ticket,'marketplace-draft-status');
+    const cmd=grant?.command;
+    if(!grant||grant.sub!==ventasTenantId||!identidadMonitorValida(cmd)||!/^[a-f0-9]{64}$/.test(cmd.digest||''))return fail(res,401,'Estado de ficha no autorizado.');
+    const r=registroPreparacion.leer(grant.sub,cmd,cmd.digest);
+    const resultado=(estado,etapa,tabId)=>json(res,200,{result:{estado,etapa,...(tabId?{tabId}:{}),jobId:cmd.jobId,intentoId:cmd.intentoId,productoId:cmd.productoId,leaseOwner:cmd.leaseOwner,digest:cmd.digest}});
+    if(!r)return resultado('desconocida','inicio');
+    if(r.estado!=='preparada')return resultado(r.estado,r.etapa);
+    if(ventasActionRunning||state.mode!=='agent'||state.activeTaskId)return resultado('no_verificada',r.etapa);
+    const prueba = process.env.NODE_ENV !== 'production' && /^http:\/\/(?:127\.0\.0\.1|localhost):\d{2,5}\/[^\s]*$/.test(process.env.VENTASPRO_MARKETPLACE_TEST_URL||'')?process.env.VENTASPRO_MARKETPLACE_TEST_URL:null;
+    const accepts=prueba?(u=>u.split('?')[0]===prueba.split('?')[0]):isMarketplaceForm;
+    const viva=()=>state.mode==='agent'&&!state.activeTaskId&&browser.page===r.page&&browser.activeId===r.tabId&&!r.page.isClosed()&&accepts(r.page.url())&&
+      marketplaceTasksInTab.get(r.page)?.preparacion===r;
+    if(!viva())return resultado('no_verificada',r.etapa);
+    ventasActionRunning=true;
+    try{
+      const estado=await inspectMarketplaceDraft(r.page,r.draft,r.count,{accepts,owner:grant.sub,alive:viva});
+      if(estado.state!=='ready'||!viva()||registroPreparacion.leer(grant.sub,cmd,cmd.digest)!==r)return resultado('no_verificada',r.etapa);
+      return resultado('preparada','revision',r.tabId);
+    }catch{return resultado('no_verificada',r.etapa);}
+    finally{ventasActionRunning=false;queueMicrotask(worker);}
+  }
+
   if (pathname === '/api/ventaspro/marketplace-draft-state' && !req.headers.origin) {
     const input = await readBody(req, 8192);
     const grant = grantDelNegocio(verificarVentas(input?.ticket, 'marketplace-draft-state'));
@@ -219,13 +247,18 @@ async function ventasBridge(req, res, pathname) {
       files.push({ name: image.name, mimeType: image.mimeType, buffer, hash: crypto.createHash('sha256').update(buffer).digest('hex') });
     }
     if (ventasActionRunning || state.mode !== 'agent' || state.activeTaskId) return fail(res, 409, 'El navegador está en control manual o ejecutando otra tarea.');
+    // El mismo job firmado es de un solo inicio durante la vida del ticket,
+    // incluso si se entrega otro nonce o el cliente pierde la respuesta.
+    const preparacion=identidad?registroPreparacion.iniciar(grant.sub,identidad,digest,draft,files.length):null;
+    if(identidad&&!preparacion)return fail(res,409,'Esta preparación ya se registró o no hay capacidad; consulta su estado sin repetir.');
     ventasActionRunning = true;
     const close = () => { disconnected = true; };
     let disconnected = false, vinculo=null;
     res.once('close', close);
     try {
+      registroPreparacion.etapa(preparacion,'navegador');
       await startBrowser();
-      const alive = () => !disconnected && state.mode === 'agent';
+      const alive = () => !disconnected && !res.destroyed && state.mode === 'agent';
       // Solo pruebas locales: un formulario simulado en red privada (nunca en producción).
       const prueba = process.env.NODE_ENV !== 'production' && /^http:\/\/(?:127\.0\.0\.1|localhost):\d{2,5}\/[^\s]*$/.test(process.env.VENTASPRO_MARKETPLACE_TEST_URL || '')
         ? process.env.VENTASPRO_MARKETPLACE_TEST_URL : null;
@@ -234,6 +267,7 @@ async function ventasBridge(req, res, pathname) {
       if (nuevaVistaSolicitada) {
         if (!alive()) return fail(res, 409, 'El monitor cambió de control. No abrí la ficha.');
         if (browser.tabList().length >= 20) return fail(res, 409, 'El monitor tiene demasiadas pestañas. No moví las fichas.');
+        registroPreparacion.etapa(preparacion,'pestana');
         const anterior = browser.activeId;
         const creada = await browser.act({ type: 'tab', op: 'new' });
         if (!creada.newTab?.id || creada.newTab.id === anterior || creada.newTab.url !== 'about:blank') {
@@ -252,19 +286,33 @@ async function ventasBridge(req, res, pathname) {
         if (nuevaId && (!page || page.isClosed() || page.url() !== 'about:blank' || !sigueActiva())) {
           return { ready: false, published: false, step: 'formulario_nuevo', reason: 'La pestaña nueva dejó de estar activa o vacía. No modifiqué ninguna ficha.' };
         }
+        registroPreparacion.vincular(preparacion,page,nuevaId);
+        registroPreparacion.etapa(preparacion,'abrir_formulario');
         const opened = await openMarketplaceForm(page, { target: prueba || MARKETPLACE, accepts, alive: sigueActiva });
         if (!opened.ok) { const { ok, ...r } = opened; return r; }
         if(identidad&&nuevaId&&sigueActiva())vinculo=monitorFicha.iniciar(identidad,grant.sub,page,nuevaId,accepts);
-        const frame=etapa=>etapa?void monitorFicha.captura(vinculo,browser,state,etapa,desde=>pantallaPanel.leer(desde)):monitorFicha.invalidar(vinculo);
+        const frame=etapa=>{if(etapa)registroPreparacion.etapa(preparacion,etapa);return etapa?void monitorFicha.captura(vinculo,browser,state,etapa,desde=>pantallaPanel.leer(desde)):monitorFicha.invalidar(vinculo);};
         const r = await prepareMarketplaceDraft(page, draft, files, { accepts, alive: sigueActiva, owner: grant.sub, ...(vinculo?{monitor:frame}:{}) });
-        if (nuevaId && r.ready && r.published === false && sigueActiva()) marketplaceTasksInTab.set(page, { productId: draft.productId, tabId: nuevaId, owner: grant.sub });
+        // Si se perdió únicamente el transporte después de verificar la
+        // ficha, conservar la evidencia de esa pestaña; no hacer otro POST.
+        const mismaPestana=nuevaId&&state.mode==='agent'&&!page.isClosed()&&browser.activeId===nuevaId&&browser.page===page&&accepts(page.url());
+        if (nuevaId && r.ready && r.published === false && mismaPestana) {
+          marketplaceTasksInTab.set(page, { productId: draft.productId, tabId: nuevaId, owner: grant.sub, preparacion });
+          registroPreparacion.terminar(preparacion,'preparada');
+        }
         else if (nuevaId && r.ready) return { ready: false, published: false, step: 'formulario_nuevo', reason: 'La ficha aislada dejó de estar activa. No publiqué.' };
         return r;
       });
       syncBrowserState();
-      await captureFrame();
+      // El frame es visual, no parte de la confirmación HTTP de preparación.
+      if(!nuevaVistaSolicitada)await captureFrame();
+      if(res.destroyed)return;
       return json(res, 200, { ok: result.ready, result: nuevaId ? { ...result, tabId: nuevaId } : result });
-    } finally { monitorFicha.cerrar(vinculo); ventasActionRunning = false; res.off('close', close); queueMicrotask(worker); }
+    } finally {
+      registroPreparacion.terminar(preparacion,'detenida');
+      if(preparacion)console.info('[Marketplace] preparacion',JSON.stringify({jobId:identidad.jobId,intentoId:identidad.intentoId,estado:preparacion.estado,etapa:preparacion.etapa,duracionMs:Date.now()-preparacion.desde,transporteCerrado:disconnected}));
+      monitorFicha.cerrar(vinculo); ventasActionRunning = false; res.off('close', close); queueMicrotask(worker);
+    }
   }
   if (['/api/ventaspro/marketplace-publish', '/api/ventaspro/marketplace-publish-tab'].includes(pathname) && !req.headers.origin) {
     const exigePestaña = pathname === '/api/ventaspro/marketplace-publish-tab';
@@ -295,7 +343,8 @@ async function ventasBridge(req, res, pathname) {
           if (!exigePestaña) return true;
           const registrada = marketplaceTasksInTab.get(page);
           return browser.activeId === cmd.tabId && browser.page === page && registrada?.productId === cmd.productId &&
-            registrada.tabId === cmd.tabId && registrada.owner === grant.sub;
+            registrada.tabId === cmd.tabId && registrada.owner === grant.sub&&
+            (!registrada.preparacion||!!identidad&&registroPreparacion.leer(grant.sub,identidad,registrada.preparacion.digest)===registrada.preparacion);
         };
         if (!activa()) return { published: false, step: 'formulario_nuevo', reason: 'La ficha aislada aprobada ya no es la activa. No pulsé Publicar.' };
         if(identidad)vinculo=monitorFicha.retomar(identidad,grant.sub,page,cmd.tabId,accepts);
