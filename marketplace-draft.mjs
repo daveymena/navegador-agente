@@ -493,15 +493,23 @@ async function fotoVisualDocumento(page,expected,anteriores,visuales){
   if(epoch!==anteriores.epoch)return {reason:'documento'};
   const gallery=await fotosVisibles(page);
   if(gallery.epoch!==epoch||gallery.urls.length>150)return {reason:'documento'};
+  // Solo adjuntos del formulario. Una vista previa puede conservar la imagen
+  // original aunque alguien sustituya el adjunto.
+  const region=gallery.rows??gallery.region;
+  const fuentes=region?.filter(src=>!anteriores.urls.includes(src));
+  if(!fuentes||fuentes.length!==expected||new Set(fuentes).size!==expected)return {reason:'galeria'};
   const samples=await muestrasVisiblesMarketplace(page,anteriores.urls);
   if(!samples)return {reason:'galeria'};
   const chosen=[];
-  for(const sample of samples){
-    const indices=visuales.flatMap((v,i)=>coincideMuestraMarketplace(v,sample)?[i]:[]);
-    if(indices.length>1)return {reason:'sin_evidencia'};
-    if(indices.length===1)chosen.push({index:indices[0],src:sample.src});
+  for(let i=0;i<fuentes.length;i++){
+    const sample=samples.find(s=>s.src===fuentes[i]);
+    if(!sample)return {reason:'galeria'};
+    if(!coincideMuestraMarketplace(visuales[i],sample)){
+      return {reason:visuales.some((v,j)=>j!==i&&coincideMuestraMarketplace(v,sample))?'galeria_cambio':'galeria'};
+    }
+    if(visuales.some((v,j)=>j!==i&&coincideMuestraMarketplace(v,sample)))return {reason:'sin_evidencia'};
+    chosen.push({index:i,src:sample.src});
   }
-  if(chosen.length!==expected||chosen.some((v,i)=>v.index!==i))return {reason:'galeria'};
   return {tipo:'visual',huella:createHash('sha256').update(JSON.stringify({epoch,chosen})).digest('hex')};
 }
 
