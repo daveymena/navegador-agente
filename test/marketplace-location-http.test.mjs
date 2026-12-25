@@ -48,7 +48,7 @@ test('HTTP del mismo handler de producción: HMAC scope/sub/replay, disponibilid
   assert.equal((await post(token())).body.estado,'no_verificada');assert.equal(reads,2);
   browser.page=page;delete browser.context;
   page.evaluate=async()=>{reads++;estado.mode='manual';return [{label:'Cali · 40 km',contexto:'Filtros',role:'button',visible:true}]};
-  assert.deepEqual(await post(token()),{status:200,body:{ok:false,estado:'no_verificada',diagnostico:{razon:'navegacion_o_control_cambio'}}});
+  assert.deepEqual(await post(token()),{status:200,body:{ok:false,estado:'no_verificada',diagnostico:{razon:'control_cambio'}}});
   assert.equal(locked,false);assert.equal(reads,3);
   estado.mode='agent';
   page.evaluate=async()=>({controles:[],razon:'sin_contexto',counts:{candidatos:2,visibles:1,contextualizados:0,enlacesExcluidos:0,privado:'texto sensible'},privado:'NO EXPORTAR'});
