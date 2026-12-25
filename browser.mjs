@@ -1395,9 +1395,10 @@ export class BrowserController {
     }
   }
 
-  async navigate(input, { search = true } = {}) {
+  async navigate(input, { search = true, expectedTabId } = {}) {
     return this.run(async () => {
       const page = await this.prepare();
+      if(expectedTabId&&(this.activeId!==expectedTabId||this.page!==page))throw new BrowserError("La pestaña de acceso cambió. No se navegó.","stale_tab");
       const url = normalizeUrl(input, this.config, { search });
       await page.goto(url, { waitUntil: 'domcontentloaded', timeout: this.config.limits.navTimeout });
       await this.syncPage();
@@ -1408,6 +1409,7 @@ export class BrowserController {
   async humanCommand(command = {}) {
     return this.run(async () => {
       const page = await this.prepare();
+      if(command.expectedTabId&&(this.activeId!==command.expectedTabId||this.page!==page))throw new BrowserError("La pestaña de acceso cambió. No se aplicó la entrada.","stale_tab");
       const kind = String(command.kind || '');
       const x = clamp(command.x, 0, 1279, 0);
       const y = clamp(command.y, 0, 799, 0);

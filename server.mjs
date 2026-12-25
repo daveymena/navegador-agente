@@ -18,7 +18,7 @@ import { prepareMarketplaceDraft, capturarCamposMarketplace, inspectMarketplaceD
 import { crearMonitorFicha, identidadMonitorValida } from './marketplace-progress.mjs';
 import { crearVerificadorVentas, ventasOrigins, VENTAS_SESSION_MS } from './ventaspro-bridge.mjs';
 import { accionDesdeComando, motivoDeRiesgo, REGLA_SIN_CONFIRMAR } from './atlas-control.mjs';
-import { publishSocialPost, abrirInicioDeSesion, validarPedidoSocial, detectarSesiones, origenDePruebaSocial, urlDeAcceso, REDES_ACCESO } from './social-publish.mjs';
+import { publishSocialPost, abrirInicioDeSesion, validarPedidoSocial, detectarSesiones, cuentaTikTokNavegador, cuentaTikTokDePagina, paginaDeRed, origenDePruebaSocial, urlDeAcceso, REDES_ACCESO } from './social-publish.mjs';
 
 const config = loadConfig();
 const ventasSecret = config.ventasProEmbed ? process.env.VENTASPRO_BRIDGE_SECRET : undefined;
@@ -26,6 +26,7 @@ const verificarVentas = crearVerificadorVentas(ventasSecret);
 const ventasSessions = new Map();
 let ventasActionRunning = false;
 const marketplaceTasksInTab = new WeakMap();
+const pestañasAccesoRed = new Map();
 const monitorFicha=crearMonitorFicha();
 const ventasNavigationOrigins = new Set([
   'https://facebook.com', 'https://www.facebook.com', 'https://m.facebook.com',
@@ -96,6 +97,9 @@ async function ventasBridge(req, res, pathname) {
     if (!grant || !Number.isSafeInteger(tenantId) || tenantId < 1 || grant.sub !== tenantId ||
         process.env.VENTASPRO_NATIVE_PANEL !== '1') return fail(res, 401, 'Monitor no autorizado.');
     const cmd = grant.command;
+    const tabEsperada=cmd?.tabId;
+    const tabSegura=()=>tabEsperada===undefined||(/^tab-[1-9][0-9]*$/.test(tabEsperada)&&browser.ready&&browser.activeId===tabEsperada&&[...pestañasAccesoRed.values()].includes(tabEsperada));
+    if(!tabSegura())return fail(res,409,'La pestaña de acceso solicitada ya no está activa. Vuelve a Redes y ábrela de nuevo.');
     const estadoControl = () => ({
       modo: state.mode === 'manual' ? 'manual' : 'atlas',
       ocupado: Boolean(state.activeTaskId || ventasActionRunning),
@@ -105,9 +109,17 @@ async function ventasBridge(req, res, pathname) {
       control.setMode(cmd.modo === 'atlas' ? 'agent' : 'manual');
       return json(res, 200, { ok: true, control: estadoControl() });
     }
+    if(cmd?.accion==='sesiones'){
+      if(ventasActionRunning||state.activeTaskId)return json(res,409,{error:'El navegador está atendiendo otra tarea.'});
+      const sesiones=await detectarSesiones(browser);
+      const tk=await cuentaTikTokNavegador(browser,origenDePruebaSocial());
+      return json(res,200,{ok:true,browserReady:!!browser.ready,accesoFacebook:sesiones.facebook,accesoInstagram:sesiones.instagram,accesoTikTok:tk.acceso,cuentaTikTok:tk.username,fotosTikTok:tk.fotos,accesoTelegram:sesiones.telegram});
+    }
     if (cmd?.accion === 'estado') {
       await startBrowser();
+      const pageEsperada=browser.page,urlEsperada=pageEsperada?.url();
       const img = await browser.screenshot({ format: 'jpeg', quality: 50 });
+      if(tabEsperada!==undefined&&(!tabSegura()||browser.page!==pageEsperada||browser.page?.url()!==urlEsperada))return fail(res,409,'La pestaña de acceso cambió durante la captura.');
       if (!img) return fail(res, 503, 'Imagen no disponible.');
       const actual = new URL(browser.state.url);
       // La pantalla conserva sus URL originales internamente. No exportar parámetros de autenticación.
@@ -116,9 +128,11 @@ async function ventasBridge(req, res, pathname) {
       // Sesión por red: cookies del perfil y, si la pestaña está en esa red, la pantalla. No se exportan valores.
       const sesiones = await detectarSesiones(browser);
       const accesoFacebook = sesiones.facebook;
-      return json(res, 200, { ok: true, control: estadoControl(), imagen: img.toString('base64'), url: actual.href,
+      const tk=await cuentaTikTokNavegador(browser,origenDePruebaSocial());
+      if(tabEsperada!==undefined&&(!tabSegura()||browser.page!==pageEsperada||browser.page?.url()!==urlEsperada))return fail(res,409,'La pestaña de acceso cambió durante la lectura.');
+      return json(res, 200, { ok: true, tabId:browser.activeId, control: estadoControl(), imagen: img.toString('base64'), url: actual.href,
         titulo: browser.state.title || '', conectado: accesoFacebook === 'sesion_detectada', accesoFacebook,
-        accesoInstagram: sesiones.instagram, accesoTikTok: sesiones.tiktok, accesoTelegram: sesiones.telegram,
+        accesoInstagram: sesiones.instagram, accesoTikTok: tk.acceso, cuentaTikTok:tk.username, fotosTikTok:tk.fotos, accesoTelegram: sesiones.telegram,
         motor: 'navegador_agente' });
     }
     if (cmd?.accion !== 'entrada') return fail(res, 400, 'Acción no admitida.');
@@ -129,13 +143,14 @@ async function ventasBridge(req, res, pathname) {
     ventasActionRunning = true;
     try {
       await startBrowser();
+      if(!tabSegura())return fail(res,409,'La pestaña de acceso cambió. No se escribió ni pulsó nada.');
       if (tipo === 'ir') {
         const url = new URL(String(cmd.url || ''));
         if (!ventasNavigationOrigins.has(url.origin) || url.username || url.password) return fail(res, 403, 'Sitio no habilitado en el panel.');
-        await browser.navigate(url.href, { search: false });
+        await browser.navigate(url.href, { search: false, ...(tabEsperada?{expectedTabId:tabEsperada}:{}) });
       } else {
         await browser.humanCommand({ kind:kinds[tipo], x:(Number(cmd.x)||0)*1280/1366, y:(Number(cmd.y)||0)*800/900,
-          button:cmd.boton, text:String(cmd.texto||'').slice(0,2000), key:cmd.tecla, deltaY:cmd.deltaY });
+          button:cmd.boton, text:String(cmd.texto||'').slice(0,2000), key:cmd.tecla, deltaY:cmd.deltaY, ...(tabEsperada?{expectedTabId:tabEsperada}:{}) });
       }
       syncBrowserState();
       return json(res, 200, { ok: true, control: { modo: 'manual', ocupado: false } });
@@ -322,6 +337,14 @@ async function ventasBridge(req, res, pathname) {
     res.once('close', close);
     try {
       await startBrowser();
+      if(pedido.command.network==='tiktok'){
+        const pruebaDeTab=t=>paginaDeRed('tiktok',t.url,prueba)&&(!prueba||/^\/(?:login\/tiktok|tiktok|@)/.test(new URL(t.url).pathname));
+        const validas=browser.tabList().filter(pruebaDeTab),preferida=validas.find(t=>t.id===pestañasAccesoRed.get('tiktok'))||(validas.length===1?validas[0]:null);
+        if(!preferida)return json(res,200,{result:{estado:'error',published:false,reason:'sesion_no_iniciada',evidencia:'No hay una única pestaña propia de TikTok. Inicia sesión en Redes. No publiqué.'}});
+        if(browser.activeId!==preferida.id)await browser.act({type:'tab',op:'switch',id:preferida.id});
+        const propia=browser.findPage(preferida.id);
+        if(!propia||browser.activeId!==preferida.id||browser.page!==propia)return json(res,200,{result:{estado:'error',published:false,reason:'sesion_no_iniciada'}});
+      }
       const result = await browser.run(async () => publishSocialPost(await browser.prepare(), pedido.command, {
         ledger: socialLedger, sub: grant.sub, allowHttpOrigin: prueba,
         alive: () => !disconnected && state.mode === 'agent',
@@ -336,7 +359,7 @@ async function ventasBridge(req, res, pathname) {
     // Solo abre la pantalla de acceso. No escribe contraseñas ni pulsa Entrar: el dueño lo hace en el monitor.
     const input = await readBody(req, 8192);
     const grant = grantDelNegocio(verificarVentas(input?.ticket, 'open-login'));
-    if (!grant) return fail(res, 401, 'Acceso de Atlas no disponible.');
+    if (!grant||!Number.isSafeInteger(ventasTenantId)||ventasTenantId<1||grant.sub!==ventasTenantId) return fail(res, 401, 'Acceso de Atlas no disponible.');
     const firmada = String(grant.command?.network || '');
     const dicha = input.network == null || input.network === '' ? firmada : String(input.network);
     if (!REDES_ACCESO.includes(firmada) || dicha !== firmada) return fail(res, 400, 'Red no admitida.');
@@ -347,13 +370,27 @@ async function ventasBridge(req, res, pathname) {
     try {
       await startBrowser();
       const prueba = origenDePruebaSocial();
-      const result = await browser.run(async () => abrirInicioDeSesion(await browser.prepare(), firmada, {
-        target: prueba ? urlDeAcceso(firmada, prueba) : null,
-        alive: () => !state.activeTaskId,
-      }));
+      // Abrir o recuperar SOLO una pestaña perteneciente a la red solicitada;
+      // nunca navegar la pestaña activa de Marketplace ni perder un borrador.
+      const candidata=t=>paginaDeRed(firmada,t.url,prueba)&&(!prueba||new URL(t.url).pathname==='/login/'+firmada||new URL(t.url).pathname==='/'+firmada);
+      const deRed=browser.tabList().filter(candidata);
+      let tab=deRed.find(t=>t.id===pestañasAccesoRed.get(firmada))||(deRed.length===1?deRed[0]:null);
+      let nueva=false;
+      if(!tab){
+        if(browser.tabList().length>=20)return fail(res,409,'Demasiadas pestañas; no moví las fichas.');
+        const anterior=browser.activeId,creada=await browser.act({type:'tab',op:'new'});
+        if(!creada.newTab?.id||creada.newTab.id===anterior||creada.newTab.url!=='about:blank')return fail(res,409,'No pude identificar una pestaña nueva.');
+        tab=creada.newTab;nueva=true;
+      }else if(browser.activeId!==tab.id)await browser.act({type:'tab',op:'switch',id:tab.id});
+      const page=browser.findPage(tab.id);
+      const alive=()=>!state.activeTaskId&&!!page&&!page.isClosed()&&browser.activeId===tab.id&&browser.page===page;
+      if(!alive())return fail(res,409,'La pestaña de la red dejó de estar activa; no la modifiqué.');
+      const result=await browser.run(async()=>abrirInicioDeSesion(page,firmada,{target:prueba?urlDeAcceso(firmada,prueba):null,navegar:nueva,fixtureOrigin:prueba,alive}));
+      if(!result.ok||!alive()||!paginaDeRed(firmada,page.url(),prueba))return json(res,200,{ok:false,network:firmada,acceso:'sin_confirmar',error:result.error||'No confirmé la pestaña de la red.'});
+      pestañasAccesoRed.set(firmada,tab.id);
       syncBrowserState();
       await captureFrame();
-      return json(res, 200, result);
+      return json(res, 200, {...result,tabId:tab.id});
     } finally { ventasActionRunning = false; queueMicrotask(worker); }
   }
   if (pathname !== '/api/ventaspro/control' || req.headers.origin) return fail(res, 404, 'Ruta desconocida.');

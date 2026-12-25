@@ -5,7 +5,7 @@ import { chromium } from 'playwright';
 import { paginaInstagram, paginaTikTok, paginaTelegram, paginaTelegramLista, paginaLogin } from './fixtures/social-pages.mjs';
 import {
   huellaSocial, validarPedidoSocial, clasificarAcceso, destinoTelegram, origenDePruebaSocial,
-  urlDeMedioPermitida, descargarMedios, publishSocialPost,
+  urlDeMedioPermitida, descargarMedios, publishSocialPost, abrirInicioDeSesion, cuentaTikTokDePagina,
 } from '../social-publish.mjs';
 
 const jpg = Buffer.from('/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=', 'base64');
@@ -40,6 +40,7 @@ function pedido(over = {}) {
     productId: 8, network: 'instagram', caption, price: 45000, currency: 'COP', link: 'https://ventasproia.com/p/8',
     media: [{ url: origen + '/media/oso.jpg', kind: 'image' }], privacy: 'public', aprobacion: 'plan-abc123', ...over,
   };
+  if(command.network==='tiktok'&&command.destination===undefined)command.destination='tienda';
   if (over.media) command.media = over.media;
   command.huella = over.huella || huellaSocial(command);
   return command;
@@ -76,6 +77,10 @@ test('clasifica la sesión como Facebook y rechaza login aunque haya cookie', ()
   assert.equal(clasificarAcceso('telegram', { href: 'https://web.telegram.org/a/', cookieNames: ['stel_ssid'], pista: 'login' }), 'inicio_requerido');
 });
 
+test('no declara login TikTok si termina en un dominio ajeno',async()=>{
+ const page={goto:async()=>{},url:()=> 'https://www.facebook.com/login',title:()=> 'Acceso ajeno'};
+ const r=await abrirInicioDeSesion(page,'tiktok');assert.equal(r.ok,false);assert.equal(r.acceso,'sin_confirmar');assert.equal(r.url,undefined);
+});
 test('valida el pedido y el destino de Telegram sin tocar la red', () => {
   const ok = validarPedidoSocial(pedido(), { allowHttpOrigin: origen });
   assert.equal(ok.ok, true);
@@ -190,6 +195,10 @@ test('si no puede reservar el intento, no pulsa', { skip }, async () => {
 test('TikTok: fotos en público y video en solo yo', { skip }, async () => {
   const fotos = await hoja('/tiktok-fotos', paginaTikTok('photo'));
   try {
+    await fotos.goto(origen+'/tiktok-fotos');
+    assert.deepEqual(await cuentaTikTokDePagina(fotos,{fixtureOrigin:origen}),{acceso:'sesion_detectada',username:'tienda',fotos:true});
+    await fotos.getByRole('button',{name:'Fotos',exact:true}).click();
+    assert.deepEqual(await cuentaTikTokDePagina(fotos,{fixtureOrigin:origen}),{acceso:'sesion_detectada',username:'tienda',fotos:true});
     const ledger = mem();
     const r = await publicar(fotos, pedido({ network: 'tiktok' }), ledger, '/tiktok-fotos');
     assert.equal(r.estado, 'publicado', JSON.stringify(r));
@@ -203,12 +212,23 @@ test('TikTok: fotos en público y video en solo yo', { skip }, async () => {
   } finally { await fotos.close(); }
   const video = await hoja('/tiktok-video', paginaTikTok('review'));
   try {
+    await video.goto(origen+'/tiktok-video');
     const r = await publicar(video, pedido({ network: 'tiktok', privacy: 'private', media: [{ url: origen + '/media/clip.mp4', kind: 'video' }] }), mem(), '/tiktok-video');
     assert.equal(r.estado, 'en_revision', JSON.stringify(r));
     assert.equal(r.published, true);
     assert.equal(await video.evaluate(() => window.privacy), 'private');
     assert.equal(await video.evaluate(() => window.posts), 1);
   } finally { await video.close(); }
+});
+
+test('TikTok: cuenta distinta, Studio sin selector de fotos y éxito genérico sin recibo no publican/confirmar', {skip},async()=>{
+ const wrong=await hoja('/tiktok-wrong',paginaTikTok('ok'));
+ try{await wrong.goto(origen+'/tiktok-wrong');const r=await publicar(wrong,pedido({network:'tiktok',destination:'otrapersona'}),mem(),'/tiktok-wrong');assert.equal(r.estado,'error');assert.equal(await wrong.evaluate(()=>window.posts),0);}finally{await wrong.close();}
+ const html=paginaTikTok('photo').replace(/<button type="button" id="tabFoto"[^>]*>Fotos<\/button>/,'').replace(/<div id="photoBox" hidden>.*?<\/div>/,'');
+ const videoOnly=await hoja('/tiktok-sin-fotos',html);
+ try{await videoOnly.goto(origen+'/tiktok-sin-fotos');const r=await publicar(videoOnly,pedido({network:'tiktok'}),mem(),'/tiktok-sin-fotos');assert.equal(r.estado,'error');assert.equal(await videoOnly.evaluate(()=>window.posts),0);assert.equal(await videoOnly.evaluate(()=>window.files||0),0);}finally{await videoOnly.close();}
+ const toast=await hoja('/tiktok-toast',paginaTikTok('toast'));
+ try{await toast.goto(origen+'/tiktok-toast');const r=await publicar(toast,pedido({network:'tiktok',media:[{url:origen+'/media/clip.mp4',kind:'video'}]}),mem(),'/tiktok-toast',{waitMs:1200});assert.equal(r.estado,'incierto');assert.equal(await toast.evaluate(()=>window.posts),1);}finally{await toast.close();}
 });
 
 test('Telegram: chat abierto, canal por t.me, y sin destino no envía', { skip }, async () => {
