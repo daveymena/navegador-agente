@@ -515,7 +515,7 @@ export class BrowserController {
   // Target creado en BACKGROUND por Chromium, dentro del contexto autenticado
   // actual. Nunca seleccionar, cambiar foco, restaurar geolocalización, ni
   // cerrar una pestaña que no sea el target recién creado.
-  async withMarketplaceLocationPage(read) {
+  async withMarketplaceLocationPage(read, {deadlineAt=Date.now()+6500}={}) {
     const context=this.context,active=this.page,activeId=this.activeId;
     if(!context||!active||this.pending>0||this.marketplaceLocationOpening||!this.config.allowExternal)return null;
     this.marketplaceLocationOpening=true;
@@ -528,7 +528,7 @@ export class BrowserController {
       const prev=new Set(context.pages());
       const target=await cdp.send('Target.createTarget',{url:'about:blank',background:true,...(targetInfo?.browserContextId?{browserContextId:targetInfo.browserContextId}:{})});
       targetId=target.targetId;
-      const until=Date.now()+1000;
+      const until=Math.min(Date.now()+1000,deadlineAt);
       do{
         for(const candidate of context.pages()){
           if(prev.has(candidate)||candidate.isClosed())continue;
@@ -541,12 +541,21 @@ export class BrowserController {
       if(!page||!alive())return null;
       // El evento puede no haberse emitido todavía; registro sin activación.
       this.registerPage(page,{activate:false});
-      try{await page.goto('https://www.facebook.com/marketplace/',{waitUntil:'domcontentloaded',timeout:2500});}catch{}
+      // Esperar solo commit: el DOM de Marketplace se hidrata luego de que
+      // llega la respuesta, y el lector tiene un plazo propio compartido.
+      if(Date.now()>=deadlineAt)return null;
+      try{await page.goto('https://www.facebook.com/marketplace/',{waitUntil:'commit',timeout:Math.max(1,Math.min(3500,deadlineAt-Date.now()))});}catch{}
       if(!alive()||page.isClosed())return null;
-      return await read(page,alive);
+      return await read(page,alive,deadlineAt);
     }catch{return null;}
     finally{
-      if(targetId&&cdp)await cdp.send('Target.closeTarget',{targetId}).catch(async()=>{if(page&&!page.isClosed())await page.close().catch(()=>{});});
+      if(targetId&&cdp)await cdp.send('Target.closeTarget',{targetId}).catch(()=>{});
+      // CDP puede confirmar antes de que Playwright registre el cierre.
+      // Solo tras identificar el target exacto es lícito esperar/cerrar page.
+      if(page&&!page.isClosed()){
+        await page.waitForEvent('close',{timeout:500}).catch(()=>{});
+        if(!page.isClosed())await page.close().catch(()=>{});
+      }
       if(cdp)await cdp.detach().catch(()=>{});
       this.marketplaceLocationOpening=false;
     }
