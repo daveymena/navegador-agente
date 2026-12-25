@@ -32,3 +32,59 @@ test('DOM Chromium: no leer detrás de modal, controles ocultos ni contenedores 
   for(const [html,expected] of cases){await page.setContent(html);assert.equal(extraerUbicacionControl(await page.evaluate(controlesUbicacionVisibles)),expected);}
  }finally{await browser.close();}
 });
+
+test('DOM Chromium: sidebar largo, enlaces y encabezado inmediato de Ubicación, diagnóstico sin DOM', async t=>{
+ const {chromium}=await import('playwright');
+ const executablePath=process.env.PLAYWRIGHT_EXECUTABLE_PATH||chromium.executablePath();
+ if(!existsSync(executablePath))return t.skip('Chromium no instalado');
+ const browser=await chromium.launch({headless:true,executablePath,args:['--no-sandbox','--disable-dev-shm-usage']});
+ try {
+  const page=await browser.newPage({viewport:{width:1280,height:900}});
+  const sidebar=(control,heading='<div><span>Ubicación</span></div>',extra='')=>`
+    <div style="display:flex">
+     <div style="width:370px">
+      <h1>Marketplace</h1><input placeholder="Buscar en Marketplace">
+      <div>Explorar todo</div><div>Notificaciones</div><p>Bandeja de entrada</p><div>Estado de cuenta</div><div>Compra</div><div>Venta</div><button>Crear publicación</button>
+      ${heading}<div><div>${control}</div></div>${extra}
+      <h2>Categorías</h2><div>${'Vehículos, electrónica, hogar, bebés, herramientas '.repeat(20)}</div>
+     </div><main><h2>Destacados de hoy</h2><button>Yumbo · 15 km</button><article><h2>Ubicación</h2><button>Jamundí · 15 km</button></article><a href="/marketplace/item/991">Bogotá · 15 km</a></main>
+    </div>`;
+  const btn='<div role="button" tabindex="0"><span>Cali · En un radio de 15 km</span></div>';
+  const link='<a role="link" href="#"><span>Cali · En un radio de 15 km</span></a>';
+  const cases=[
+   [sidebar(btn),'Cali'],
+   [sidebar(link),'Cali'],
+   [sidebar('<a href="/marketplace/location/"><span>Cali · En un radio de 15 km</span></a>'),'Cali'],
+   [sidebar('<a role="button" href="/marketplace/"><span>Cali · En un radio de 15 km</span></a>'),'Cali'],
+   [sidebar('<div role="button" aria-label="Cambiar ubicación"><span>Cali · En un radio de 15 km</span></div>'),'Cali'],
+   [sidebar('<div role="button" aria-label="Ubicación: Cali"><span>Cali · En un radio de 15 km</span></div>'),'Cali'],
+   [sidebar('<div role="button" aria-label="Ubicación: Yumbo"><span>Cali · En un radio de 15 km</span></div>'),null],
+   [sidebar('<a href="/marketplace/item/123/">Cali · En un radio de 15 km</a>'),null],
+   [sidebar('<a href="/marketplace/you/selling">Cali · En un radio de 15 km</a>'),null],
+   [sidebar('<a href="/profile.php?id=17">Cali · En un radio de 15 km</a>'),null],
+   [sidebar('<a href="https://example.invalid/marketplace/">Cali · En un radio de 15 km</a>'),null],
+   [sidebar(btn,'<div hidden>Ubicación</div>'),null],
+   [sidebar(btn,'<div>Ubicación</div><div>Otro producto</div>'),null],
+   [sidebar(btn,'<div>Destacados de hoy</div>'),null],
+   [sidebar(btn,'<div>Ubicación</div>','<div><button>Yumbo · 15 km</button></div>'),null],
+   [sidebar(btn)+'<div role="dialog">Confirmar cambios</div>',null],
+   [sidebar(btn)+'<aside><h2>Ubicación</h2><button>Yumbo · 15 km</button></aside>',null],
+   [sidebar('<a role="link" href="#" hidden>Cali · En un radio de 15 km</a>'),null]
+  ];
+  for(const [html,expected] of cases){
+   await page.setContent(html);
+   const before=await page.content();
+   const got=await page.evaluate(controlesUbicacionVisibles,true);
+   assert.equal(extraerUbicacionControl(got.controles),expected,html.slice(0,900));
+   assert.deepEqual(Object.keys(got).sort(),['controles','counts','razon']);
+   for(const n of Object.values(got.counts))assert(Number.isSafeInteger(n)&&n>=0);
+   assert.equal(await page.content(),before);
+  }
+  await page.setContent(sidebar(btn,'<div>Destacados de hoy</div>'));
+  const diag=await page.evaluate(controlesUbicacionVisibles,true);
+  assert.equal(diag.razon,'sin_contexto');assert.equal(diag.controles.length,0);
+  assert(!JSON.stringify(diag).includes('Cali'));
+  await page.setContent(sidebar(btn)+'<div role="dialog">NO EXPORTAR</div>');
+  assert.equal((await page.evaluate(controlesUbicacionVisibles,true)).razon,'modal_visible');
+ }finally{await browser.close();}
+});

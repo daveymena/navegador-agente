@@ -39,10 +39,20 @@ test('HTTP del mismo handler de producción: HMAC scope/sub/replay, disponibilid
   locked=true;assert.equal((await post(token())).status,409);locked=false;
   assert.equal(reads,1);assert.equal(lockCount,1);
   page.url=()=> 'https://www.facebook.com/marketplace/item/123/';
-  assert.deepEqual(await post(token()),{status:200,body:{ok:false,estado:'no_verificada'}});assert.equal(reads,1);
+  assert.deepEqual(await post(token()),{status:200,body:{ok:false,estado:'no_verificada',diagnostico:{razon:'ruta_no_apta'}}});assert.equal(reads,1);
   page.url=()=> 'https://www.facebook.com/marketplace/';
   page.evaluate=async()=>{reads++;estado.mode='manual';return [{label:'Cali · 40 km',contexto:'Filtros',role:'button',visible:true}]};
-  assert.deepEqual(await post(token()),{status:200,body:{ok:false,estado:'no_verificada'}});
+  assert.deepEqual(await post(token()),{status:200,body:{ok:false,estado:'no_verificada',diagnostico:{razon:'navegacion_o_control_cambio'}}});
   assert.equal(locked,false);assert.equal(reads,2);
+  estado.mode='agent';
+  page.evaluate=async()=>({controles:[],razon:'sin_contexto',counts:{candidatos:2,visibles:1,contextualizados:0,enlacesExcluidos:0,privado:'texto sensible'},privado:'NO EXPORTAR'});
+  assert.deepEqual(await post(token()),{status:200,body:{ok:false,estado:'no_verificada',diagnostico:{razon:'sin_contexto',counts:{candidatos:2,visibles:1,contextualizados:0,enlacesExcluidos:0}}}});
+  assert.equal(locked,false);
+  // Dos solicitudes simultáneas con el mismo grant jamás duplican la lectura.
+  const shared=token();const before=reads;
+  page.evaluate=async()=>{reads++;await new Promise(r=>setTimeout(r,30));return [{label:'Cali · En un radio de 15 km',contexto:'Ubicación',role:'link',visible:true}]};
+  const duplicates=await Promise.all([post(shared),post(shared)]);
+  assert.deepEqual(duplicates.map(x=>x.status).sort(),[200,401]);
+  assert.equal(reads-before,1);assert.equal(locked,false);
  }finally{await new Promise(r=>server.close(r));}
 });
