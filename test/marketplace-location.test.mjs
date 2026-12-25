@@ -15,6 +15,14 @@ test('ubicación inequívoca por control visible contextualizado',()=>{
  assert.equal(extraerUbicacionControl([control('Cali · 40 km'),control('Yumbo · 20 km')]),null);
  assert.equal(extraerUbicacionControl([control('Publicado en Cali')]),null);
 });
+test('frase de radio explícita ES/EN bajo contexto de filtro, no de anuncios',()=>{
+ for(const label of ['Cali · En un radio de 35 km','Cali · en un radio de 35 km','Cali · Within a radius of 35 km','Cali · Within 20 mi','Cali · In a radius of 35 km','Ubicación: Cali · En un radio de 35 km','Location: Cali · Within 20 mi'])
+   assert.equal(extraerUbicacionControl([control(label,'Ubicación')]),'Cali',label);
+ for(const label of ['Cali · Cerca de 35 km','Cali · En un radio de 35 km del vendedor','Cali · En un radio de 35 km promoción','Cali · Dentro de aproximadamente 35 km'])
+   assert.equal(extraerUbicacionControl([control(label,'Ubicación')]),null,label);
+ assert.equal(extraerUbicacionControl([control('Cali · En un radio de 35 km','Destacados de hoy')]),null);
+ assert.equal(extraerUbicacionControl([control('Cali · En un radio de 35 km','Ubicación'),control('Yumbo · En un radio de 50 km','Filtros')]),null);
+});
 test('monitor apagado/ocupado o nueva pestaña: ninguna operación de escritura o arranque',async()=>{
  const fail=()=>assert.fail('No arrancar o navegar');
  let reads=0;const page={on:()=>{},off:()=>{},url:()=> 'https://www.facebook.com/marketplace/',isClosed:()=>false,evaluate:async()=>{reads++;return [control('Cali · 40 km')]}};

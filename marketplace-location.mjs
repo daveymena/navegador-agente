@@ -13,8 +13,8 @@ export function extraerUbicacionControl(labels) {
   if(visible!==true||!['button','combobox'].includes(role)||typeof label!=='string'||label.length>150||typeof contexto!=='string')continue;
   if(/\b(?:anuncio|listing|publicado|listed|perfil|profile|seller|vendedor)\b/i.test(label))continue;
   const t=label.trim().replace(/\s+/g,' ');
-  const explicito=/^(?:(?:cambiar|editar|change|edit)\s+)?(?:ubicaci[oó]n|location)\s*[:·-]\s*([^·•]+?)(?:\s*[·•]\s*\d{1,4}\s*(?:km|mi))?$/i.exec(t);
-  const radio=/^([\p{L}\p{M}][\p{L}\p{M}\s.,'-]{1,100})\s*[·•]\s*\d{1,4}\s*(?:km|mi)$/iu.exec(t);
+  const explicito=/^(?:(?:cambiar|editar|change|edit)\s+)?(?:ubicaci[oó]n|location)\s*[:·-]\s*([^·•]+?)(?:\s*[·•]\s*(?:(?:en un radio de|within a radius of|in a radius of|within)\s+)?\d{1,4}\s*(?:km|mi))?$/i.exec(t);
+  const radio=/^([\p{L}\p{M}][\p{L}\p{M}\s.,'-]{1,100})\s*[·•]\s*(?:(?:en un radio de|within a radius of|in a radius of|within)\s+)?\d{1,4}\s*(?:km|mi)$/iu.exec(t);
   // Radio sin etiqueta explícita solo cuando su contenedor inmediato es el filtro.
   if(!/\b(?:filtros|filters|ubicaci[oó]n|location)\b/i.test(contexto))continue;
   const ciudad=(explicito?.[1]||radio?.[1]||'').trim();
@@ -50,7 +50,7 @@ export function controlesUbicacionVisibles() {
   const href=el.tagName==='A'?el.getAttribute('href'):'';
   if(href&&/\/marketplace\/(?:item|profile|you|create)/i.test(href))continue;
   const labels=[el.getAttribute('aria-label')||'',el.innerText||''].map(x=>x.trim()).filter(x=>x.length>0&&x.length<=150);
-  if(!labels.some(x=>/(ubicaci[oó]n|location|[·•]\s*\d+\s*(?:km|mi))/i.test(x)))continue;
+  if(!labels.some(x=>/(ubicaci[oó]n|location|[·•]\s*(?:(?:en un radio de|within a radius of|in a radius of|within)\s+)?\d{1,4}\s*(?:km|mi))/i.test(x)))continue;
   let contexto='';
   // No usar el texto de una zona grande por el mero hecho de contener "Filtros".
   // Solo una etiqueta de región exacta y corta, o un encabezado inmediato exacto
