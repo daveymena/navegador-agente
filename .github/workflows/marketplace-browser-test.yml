@@ -1,0 +1,27 @@
+name: Pruebas de galería Marketplace
+on:
+  pull_request:
+    paths:
+      - 'marketplace-draft.mjs'
+      - 'marketplace-city-key.mjs'
+      - 'test/marketplace-draft.test.mjs'
+      - '.github/workflows/marketplace-browser-test.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Probar ficha autorizada sin publicar
+        run: |
+          export PLAYWRIGHT_EXECUTABLE_PATH="$(node -e "process.stdout.write(require('playwright').chromium.executablePath())")"
+          node --test test/marketplace-draft.test.mjs
