@@ -151,3 +151,43 @@ for(const mode of ['css','cors'])test('adjuntos '+mode+' exactos: fallback visib
  assert.equal(blocked.step,'ficha');assert.deepEqual(await obs(page),[1,0,0]);
  }finally{await browser.close();}
 });
+
+for(const separador of [': ',' '])test('Gimnasio #422: Fotos'+separador+'1/10, Añade una foto y X de quitar sobre miniatura CSS del adjunto; prueba archivo completo', {timeout:60000},async()=>{
+ const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_EXECUTABLE_PATH,args:['--no-sandbox']});
+ try{
+ const page=await browser.newPage();
+ const fixture=html(true)
+  .replace('<div id=count>Fotos · 0/10</div>','<h3 id=count>Fotos'+separador+'0/10</h3>')
+  .replace("'Fotos · '+ev.target.files.length+'/10'",JSON.stringify('Fotos'+separador)+"+ev.target.files.length+'/10'")
+  .replace('Añadir fotos','Añade una foto')
+  .replace('row.append(img);','row.style.cssText="position:relative;width:64px;height:64px";const tile=document.createElement("div");tile.style.width="64px";tile.style.height="64px";tile.style.backgroundImage="url("+img.src+")";tile.style.backgroundSize="cover";tile.style.backgroundRepeat="no-repeat";tile.className="tile";row.append(tile);')
+  .replace("btn.setAttribute('aria-label','Quitar foto');","btn.setAttribute('aria-label','Quitar esta foto 1 de 10');btn.textContent='×';btn.style.cssText='position:absolute;right:0;top:0;width:18px;height:18px;padding:0';");
+ await page.setContent(fixture);
+ const r=await prepareMarketplaceDraft(page,draft,[file('red')],params);
+ assert.equal(r.ready,true,JSON.stringify(r));
+ assert.equal((await inspectMarketplaceDraft(page,draft,1,params)).state,'ready');
+ const ledger={get:()=>null,set:()=>{throw Error('QA no publica')}};
+ const antes=await publishMarketplaceDraft(page,{...draft,city:'Cali',aprobacion:'qa-gym-overlay-001'}, {...params,ledger});
+ assert.equal(antes.step,'registro_no_disponible',JSON.stringify(antes));
+ // Otra superposición no semántica no queda autorizada.
+ await page.locator('#gallery .tile').evaluate(e=>{const b=e.getBoundingClientRect(),v=document.createElement('div');v.id='otro';Object.assign(v.style,{position:'fixed',left:b.x+'px',top:b.y+'px',width:b.width+'px',height:b.height+'px',background:'red',pointerEvents:'none'});document.body.append(v);});
+ assert.equal((await inspectMarketplaceDraft(page,draft,1,params)).state,'blocked');
+ await page.locator('#otro').evaluate(e=>e.remove());
+ // Vista previa conserva rojo, adjunto cambia a verde sin alterar contador.
+ await page.locator('#gallery .tile').evaluate((e,src)=>e.style.backgroundImage='url('+src+')',imgSrc('green'));
+ assert.equal((await inspectMarketplaceDraft(page,draft,1,params)).state,'blocked');
+ assert.deepEqual(await obs(page),[1,0,0]);
+ }finally{await browser.close();}
+});
+test('contador confirmado, galería no identificada: diagnostica fase fotos antes del clic', {timeout:60000},async()=>{
+ const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_EXECUTABLE_PATH,args:['--no-sandbox']});
+ try{
+ const page=await browser.newPage();
+ // Se conserva el contador, pero no una región de adjuntos inequívoca.
+ await page.setContent(html(false).replace('<section id=photos>','<section id=photos><h2>Vista previa</h2>'));
+ const r=await prepareMarketplaceDraft(page,draft,[file('red')],params);
+ assert.equal(r.ready,false);assert.equal(r.step,'fotos');
+ assert.equal(r.diagnosticoFicha,'galeria_sin_region',JSON.stringify(r));
+ assert.deepEqual(await obs(page),[1,0,0]);
+ }finally{await browser.close();}
+});
