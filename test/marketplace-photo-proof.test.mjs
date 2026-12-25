@@ -115,3 +115,39 @@ test('Marketplace: Añade una foto y selector fuera de la galería; carga tardí
  }finally{await browser.close();}
 });
 
+
+
+for(const mode of ['css','cors'])test('adjuntos '+mode+' exactos: fallback visible, se bloquea cambio, orden, crop y overlay',{timeout:60000},async()=>{
+ const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_EXECUTABLE_PATH,args:['--no-sandbox']});
+ try{
+ const page=await browser.newPage();
+ await page.route('https://cdn.qa.test/*.png',route=>route.fulfill({status:200,contentType:'image/png',body:file(route.request().url().match(/(red|green|blue)\.png$/)[1]).buffer}));
+ const fixture=html(true).replace('row.append(img);',mode==='css'?
+  'const tile=document.createElement("div");tile.style.width="64px";tile.style.height="64px";tile.style.backgroundImage="url("+img.src+")";tile.style.backgroundSize="100% 100%";tile.style.backgroundRepeat="no-repeat";tile.className="tile";row.append(tile);':
+  'img.src="https://cdn.qa.test/"+foto.name.match(/(red|green|blue)/)[1]+".png";row.append(img);');
+ await page.setContent(fixture);
+ const r=await prepareMarketplaceDraft(page,draft,[file('red'),file('green')],params);
+ assert.equal(r.ready,true,JSON.stringify(r));
+ assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'ready');
+ const ledger={get:()=>null,set:()=>{throw Error('QA no publica')}};
+ const ok=await publishMarketplaceDraft(page,{...draft,city:'Cali',aprobacion:'qa-fallback-ok'}, {...params,ledger});
+ assert.equal(ok.step,'registro_no_disponible',JSON.stringify(ok));assert.deepEqual(await obs(page),[1,0,0]);
+ await page.locator('#gallery').evaluate(e=>e.prepend(e.lastElementChild));
+ assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'blocked');
+ await page.locator('#gallery').evaluate(e=>e.prepend(e.lastElementChild));
+ assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'ready');
+ const tile=page.locator(mode==='css'?'#gallery .tile':'#gallery img').first();
+ await tile.evaluate(e=>{e.style.width='32px';});
+ assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'blocked');
+ await tile.evaluate(e=>{e.style.width='64px';});
+ await tile.evaluate(e=>{const box=e.getBoundingClientRect(),cover=document.createElement('div');cover.id='cover';Object.assign(cover.style,{position:'fixed',left:box.x+'px',top:box.y+'px',width:box.width+'px',height:box.height+'px',background:'red',pointerEvents:'none',zIndex:'99999'});document.body.append(cover);});
+ assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'blocked');
+ await page.locator('#cover').evaluate(e=>e.remove());
+ assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'ready');
+ await tile.evaluate((e,src)=>{if(e instanceof HTMLImageElement)e.src='https://cdn.qa.test/blue.png';else e.style.backgroundImage='url('+src+')';},imgSrc('blue'));
+ if(mode==='cors')await tile.evaluate(e=>e.decode());
+ assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'blocked');
+ const blocked=await publishMarketplaceDraft(page,{...draft,city:'Cali',aprobacion:'qa-fallback-no'}, {...params,ledger});
+ assert.equal(blocked.step,'ficha');assert.deepEqual(await obs(page),[1,0,0]);
+ }finally{await browser.close();}
+});
