@@ -401,17 +401,20 @@ async function fotosVisibles(page) {
       const style=getComputedStyle(el);
       return !!el.getClientRects().length && style.visibility==='visible' && style.display!=='none';
     };
-    const sources = root => {
-      const imgs=[...root.querySelectorAll('img[src],img[srcset],[style*="background-image"]')];
-      return [...new Set(imgs.flatMap(el=>{
+    const selector='img[src],img[srcset],[style*="background-image"]';
+    const elementos=[...document.querySelectorAll(selector)];
+    const adjuntos = root => {
+      const imgs=[...root.querySelectorAll(selector)];
+      return imgs.flatMap(el=>{
         const r=el.getBoundingClientRect();
         if(r.width<24||r.height<24||!visible(el))return [];
         const source=el instanceof HTMLImageElement
           ? (el.complete&&el.naturalWidth?el.currentSrc||el.src:'')
           : getComputedStyle(el).backgroundImage;
-        return source&&source!=='none'?[source]:[];
-      }))];
+        return source&&source!=='none'?[{src:source,index:elementos.indexOf(el)}]:[];
+      });
     };
+    const sources=root=>[...new Set(adjuntos(root).map(x=>x.src))];
     const labels = [...document.querySelectorAll('button,[role="button"]')].filter(visible);
     const label = el => (el.getAttribute('aria-label')||el.innerText||'').trim();
     const add = labels.filter(el=>/^(?:añadir fotos|agregar fotos|add photos)(?:\b|$)|^(?:(?:añadir|añade|agregar|agrega)\s+(?:(?:una?|más)\s+)?fotos?|add\s+(?:(?:a|more)\s+)?photos?)\s*[.:]?$/i.test(label(el)));
@@ -432,30 +435,30 @@ async function fotosVisibles(page) {
         ![...el.querySelectorAll('h1,h2,h3,[role="heading"]')].some(x=>/vista previa|preview/i.test(x.innerText||'')))region=el;
     }
     const remove=labels.filter(el=>/^(?:eliminar|quitar|borrar) (?:la )?(?:foto|imagen)(?:\s+\d+)?$|^(?:remove|delete) (?:photo|image)(?:\s+\d+)?$/i.test(label(el)));
-    let rows=null;
+    let rows=null,rowElements=null;
     if(remove.length>0&&remove.length<=8){
-      const found=[];
+      const found=[],elements=[];
       for(const control of remove){
         let match=null,el=control.parentElement;
         for(let i=0;i<5&&el&&el!==document.body&&el!==document.documentElement;i++,el=el.parentElement){
           if(remove.filter(r=>el.contains(r)).length!==1||el.querySelector('input,textarea,select,[role="textbox"],[role="combobox"]'))break;
           const one=sources(el);
-          if(one.length===1){match=one[0];break;}
+          if(one.length===1){match=one[0];const candidates=adjuntos(el);elements.push(candidates.length===1?candidates[0]:null);break;}
           if(one.length>1)break;
         }
         if(!match){found.length=0;break;}
         found.push(match);
       }
-      if(found.length===remove.length&&new Set(found).size===found.length)rows=found;
+      if(found.length===remove.length&&new Set(found).size===found.length){rows=found;rowElements=elements;}
     }
-    return {epoch:performance.timeOrigin,urls:sources(document),region:region?sources(region):null,rows};
+    return {epoch:performance.timeOrigin,urls:sources(document),region:region?sources(region):null,rows,adjuntos:rows?rowElements:region?adjuntos(region):null};
   });
 }
 // Comparar los píxeles decodificados del archivo aprobado con las imágenes
 // visibles del formulario. Una URL o un contador por sí solos no identifican
 // el archivo. Las lecturas bloqueadas por el navegador se consideran inciertas.
 async function muestrasMarketplace(page, files) {
-  return page.evaluate(async archivos=>{
+  const visuales=await page.evaluate(async archivos=>{
     const result=[];
     for(const f of archivos){
       const bytes=Uint8Array.from(atob(f.data),c=>c.charCodeAt(0));
@@ -472,6 +475,9 @@ async function muestrasMarketplace(page, files) {
     }
     return result;
   },files.map(f=>({type:f.mimeType,data:f.buffer.toString('base64')})));
+  // Referencias locales a los archivos aprobados para render exacto del
+  // fallback; no se guardan como base64 ni se exponen por el monitor.
+  return visuales?.map((v,i)=>({...v,archivo:files[i]}))??null;
 }
 
 export function coincideMuestraMarketplace(a,b){
@@ -502,7 +508,12 @@ async function fotoVisualDocumento(page,expected,anteriores,visuales){
   if(!samples)return {reason:'galeria'};
   const chosen=[];
   for(let i=0;i<fuentes.length;i++){
-    const sample=samples.find(s=>s.src===fuentes[i]);
+    let sample=samples.find(s=>s.src===fuentes[i]);
+    if(!sample){
+      const elementos=gallery.adjuntos?.filter(x=>x?.src===fuentes[i]);
+      if(elementos?.length!==1)return {reason:'galeria'};
+      sample=await muestraAdjuntoVisibleMarketplace(page,elementos[0],visuales[i]);
+    }
     if(!sample)return {reason:'galeria'};
     if(!coincideMuestraMarketplace(visuales[i],sample)){
       return {reason:visuales.some((v,j)=>j!==i&&coincideMuestraMarketplace(v,sample))?'galeria_cambio':'galeria'};
@@ -510,9 +521,96 @@ async function fotoVisualDocumento(page,expected,anteriores,visuales){
     if(visuales.some((v,j)=>j!==i&&coincideMuestraMarketplace(v,sample)))return {reason:'sin_evidencia'};
     chosen.push({index:i,src:sample.src});
   }
+  const alFinal=await fotosVisibles(page);
+  const final=(alFinal.rows??alFinal.region)?.filter(src=>!anteriores.urls.includes(src));
+  if(alFinal.epoch!==epoch||JSON.stringify(final)!==JSON.stringify(fuentes))return {reason:'galeria_cambio'};
   return {tipo:'visual',huella:createHash('sha256').update(JSON.stringify({epoch,chosen})).digest('hex')};
 }
 
+// Fallback sin acceder al contenido de origen remoto: exclusivamente los
+// píxeles ya renderizados en el elemento inequívoco del adjunto, no el preview.
+async function muestraAdjuntoVisibleMarketplace(page,adjunto,esperada){
+  const selector='img[src],img[srcset],[style*="background-image"]';
+  const locator=page.locator(selector).nth(adjunto.index);
+  let handle=null;
+  const enAdjuntos=async()=>{
+    const g=await fotosVisibles(page),candidatos=g.adjuntos?.filter(x=>x?.src===adjunto.src);
+    return candidatos?.length===1&&candidatos[0].index===adjunto.index;
+  };
+  const comprobar=()=>handle.evaluate((el,{selector,adjunto,ratio})=>{
+    if(!el||!el.isConnected||document.querySelectorAll(selector)[adjunto.index]!==el)return null;
+    const css=getComputedStyle(el),rect=el.getBoundingClientRect();
+    const img=el instanceof HTMLImageElement;
+    const src=img?el.currentSrc||el.src:css.backgroundImage;
+    if(src!==adjunto.src||css.visibility!=='visible'||css.display==='none'||
+      css.opacity!=='1'||css.transform!=='none'||css.filter!=='none'||css.clipPath!=='none'||
+      [css.borderTopWidth,css.borderLeftWidth,css.borderRightWidth,css.borderBottomWidth,
+       css.paddingTop,css.paddingLeft,css.paddingRight,css.paddingBottom,
+       css.borderTopLeftRadius,css.borderTopRightRadius,css.borderBottomLeftRadius,css.borderBottomRightRadius].some(x=>parseFloat(x)!==0)||
+      rect.width<32||rect.height<32||rect.width>1024||rect.height>1024||rect.x<0||rect.y<0||
+      rect.right>innerWidth||rect.bottom>innerHeight||Math.abs(Math.log((rect.width/rect.height)/ratio))>.015)return null;
+    if(img){
+      if(!el.complete||!el.naturalWidth||!el.naturalHeight||
+        Math.abs(Math.log((el.naturalWidth/el.naturalHeight)/ratio))>.015||
+        !['fill','contain','cover'].includes(css.objectFit)||css.objectPosition!=='50% 50%')return null;
+      if(css.objectFit!=='fill'&&Math.abs(rect.width/ratio-rect.height)>.5)return null;
+    }else{
+      // Nunca interpretar capas, crop, mosaicos ni gradientes CSS. Solo
+      // una imagen que llena una caja del mismo aspecto de la aprobada.
+      if(!/^url\("[^"]+"\)$/.test(src)||css.backgroundSize!=='100% 100%'||css.backgroundRepeat!=='no-repeat'||css.backgroundPosition!=='0% 0%')return null;
+    }
+    // No aceptar una superposición ni siquiera si sus píxeles coinciden.
+    // elementFromPoint solo no detecta pointer-events:none; además examinar
+    // cajas DOM solapadas (de forma conservadora, sin inferir z-index).
+    if(el.children.length)return null;
+    const overlap=r=>r.right>rect.left&&r.left<rect.right&&r.bottom>rect.top&&r.top<rect.bottom;
+    const todos=document.querySelectorAll('*');if(todos.length>20000)return null;
+    for(const otro of todos){
+      if(otro===el||otro.contains(el)||el.contains(otro))continue;
+      if(!overlap(otro.getBoundingClientRect()))continue;
+      const st=getComputedStyle(otro);
+      if(st.display!=='none'&&st.visibility==='visible'&&st.opacity!=='0')return null;
+    }
+    for(let a=el;a;a=a.parentElement){
+      const st=getComputedStyle(a);if(st.opacity!=='1'||st.transform!=='none'||st.filter!=='none'||st.clipPath!=='none'||st.maskImage!=='none')return null;
+      for(const pseudo of ['::before','::after']){
+        const ps=getComputedStyle(a,pseudo);
+        if(ps.content!=='none'&&ps.content!=='normal'&&ps.display!=='none'&&ps.visibility==='visible')return null;
+      }
+    }
+    for(let y=1;y<16;y++)for(let x=1;x<16;x++){
+      const hit=document.elementFromPoint(rect.x+rect.width*x/16,rect.y+rect.height*y/16);
+      if(hit!==el)return null;
+    }
+    return {src,epoch:performance.timeOrigin,x:rect.x+scrollX,y:rect.y+scrollY,width:rect.width,height:rect.height,scrollX,scrollY};
+  },{selector,adjunto,ratio:esperada.ratio});
+  try{
+    if(!esperada.archivo||!await enAdjuntos())return null;
+    handle=await locator.elementHandle({timeout:1000});if(!handle||!await enAdjuntos())return null;
+    const antes=await comprobar();if(!antes)return null;
+    const png=await page.screenshot({type:'png',clip:{x:antes.x,y:antes.y,width:antes.width,height:antes.height},timeout:2000});
+    const despues=await comprobar();
+    if(!despues||JSON.stringify(antes)!==JSON.stringify(despues)||!await enAdjuntos())return null;
+    const sample=await page.evaluate(async ({data,aprobada,tipo})=>{
+      const image=await createImageBitmap(new Blob([Uint8Array.from(atob(data),c=>c.charCodeAt(0))],{type:'image/png'}));
+      const original=await createImageBitmap(new Blob([Uint8Array.from(atob(aprobada),c=>c.charCodeAt(0))],{type:tipo}));
+      try{
+        const canvas=document.createElement('canvas');canvas.width=canvas.height=32;
+        const ctx=canvas.getContext('2d',{willReadFrequently:true});if(!ctx)return null;
+        const tomar=img=>{ctx.fillStyle='#fff';ctx.fillRect(0,0,32,32);ctx.drawImage(img,0,0,32,32);
+          const rgba=ctx.getImageData(0,0,32,32).data,rgb=[];
+          for(let i=0;i<rgba.length;i+=4)rgb.push(rgba[i],rgba[i+1],rgba[i+2]);return rgb;};
+        const render=document.createElement('canvas');render.width=image.width;render.height=image.height;
+        const r=render.getContext('2d');if(!r)return null;
+        r.fillStyle='#fff';r.fillRect(0,0,render.width,render.height);r.drawImage(original,0,0,render.width,render.height);
+        const ratio=image.width/image.height;
+        return {real:{ratio,rgb:tomar(image)},aprobada:{ratio,rgb:tomar(render)}};
+      }finally{image.close();original.close();}
+    },{data:png.toString('base64'),aprobada:esperada.archivo.buffer.toString('base64'),tipo:esperada.archivo.mimeType});
+    if(!sample||!coincideMuestraMarketplace(sample.real,sample.aprobada)||!await enAdjuntos())return null;
+    return {...sample.real,src:adjunto.src};
+  }catch{return null;}finally{await handle?.dispose().catch(()=>{});}
+}
 async function muestrasVisiblesMarketplace(page, anteriores){
   return page.evaluate(({anteriores})=>{
     const lado=32,result=[],seen=new Set();
