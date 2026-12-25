@@ -14,7 +14,8 @@ import { normalizeAction, ActionError } from './actions.mjs';
 import { demoFields, demoValues, demoControls, demoEvidence, validatePlan } from './planner-lab.mjs';
 
 import { resolverConsultaUbicacionMarketplace } from './marketplace-location.mjs';
-import { prepareMarketplaceDraft, capturarCamposMarketplace, inspectMarketplaceDraft, publishMarketplaceDraft, consultarReciboMarketplace, openMarketplaceForm, isMarketplaceForm, MARKETPLACE, cityKey } from './marketplace-draft.mjs';
+import { prepareMarketplaceDraft, inspectMarketplaceDraft, publishMarketplaceDraft, consultarReciboMarketplace, openMarketplaceForm, isMarketplaceForm, MARKETPLACE, cityKey } from './marketplace-draft.mjs';
+import { crearFuentePantallaPanel } from './panel-frame.mjs';
 import { crearMonitorFicha, identidadMonitorValida } from './marketplace-progress.mjs';
 import { crearVerificadorVentas, ventasOrigins, VENTAS_SESSION_MS } from './ventaspro-bridge.mjs';
 import { accionDesdeComando, motivoDeRiesgo, REGLA_SIN_CONFIRMAR } from './atlas-control.mjs';
@@ -87,8 +88,8 @@ async function ventasBridge(req, res, pathname) {
     const grant=verificarVentas(input?.ticket,'marketplace-progress');
     res.setHeader('Cache-Control','private, no-store');
     if(!grant||!Number.isSafeInteger(ventasTenantId)||ventasTenantId<1||grant.sub!==ventasTenantId||!identidadMonitorValida(grant.command))return fail(res,401,'Monitor no autorizado.');
-    const frame=monitorFicha.leer(grant.command,grant.sub,browser,state,ventasActionRunning);
-    return json(res,200,{ok:!!frame,frame});
+    const {frame,diagnostico}=await monitorFicha.leer(grant.command,grant.sub,browser,state,ventasActionRunning);
+    return json(res,200,{ok:!!frame,frame,diagnostico});
   }
   if (pathname === '/api/ventaspro/native-panel' && !req.headers.origin) {
     const input = await readBody(req, 12_288);
@@ -118,8 +119,9 @@ async function ventasBridge(req, res, pathname) {
     if (cmd?.accion === 'estado') {
       await startBrowser();
       const pageEsperada=browser.page,urlEsperada=pageEsperada?.url();
-      const img = await browser.screenshot({ format: 'jpeg', quality: 50 });
-      if(tabEsperada!==undefined&&(!tabSegura()||browser.page!==pageEsperada||browser.page?.url()!==urlEsperada))return fail(res,409,'La pestaña de acceso cambió durante la captura.');
+      const lectura = await pantallaPanel.leer();
+      const img = lectura?.bytes;
+      if((tabEsperada!==undefined&&!tabSegura())||browser.page!==pageEsperada||browser.page?.url()!==urlEsperada||!pantallaPanel.coincide(lectura))return fail(res,409,'La pestaña cambió durante la captura.');
       if (!img) return fail(res, 503, 'Imagen no disponible.');
       const actual = new URL(browser.state.url);
       // La pantalla conserva sus URL originales internamente. No exportar parámetros de autenticación.
@@ -129,7 +131,7 @@ async function ventasBridge(req, res, pathname) {
       const sesiones = await detectarSesiones(browser);
       const accesoFacebook = sesiones.facebook;
       const tk=await cuentaTikTokNavegador(browser,origenDePruebaSocial());
-      if(tabEsperada!==undefined&&(!tabSegura()||browser.page!==pageEsperada||browser.page?.url()!==urlEsperada))return fail(res,409,'La pestaña de acceso cambió durante la lectura.');
+      if((tabEsperada!==undefined&&!tabSegura())||browser.page!==pageEsperada||browser.page?.url()!==urlEsperada||!pantallaPanel.coincide(lectura))return fail(res,409,'La pestaña cambió durante la lectura.');
       return json(res, 200, { ok: true, tabId:browser.activeId, control: estadoControl(), imagen: img.toString('base64'), url: actual.href,
         titulo: browser.state.title || '', conectado: accesoFacebook === 'sesion_detectada', accesoFacebook,
         accesoInstagram: sesiones.instagram, accesoTikTok: tk.acceso, cuentaTikTok:tk.username, fotosTikTok:tk.fotos, accesoTelegram: sesiones.telegram,
@@ -253,7 +255,7 @@ async function ventasBridge(req, res, pathname) {
         const opened = await openMarketplaceForm(page, { target: prueba || MARKETPLACE, accepts, alive: sigueActiva });
         if (!opened.ok) { const { ok, ...r } = opened; return r; }
         if(identidad&&nuevaId&&sigueActiva())vinculo=monitorFicha.iniciar(identidad,grant.sub,page,nuevaId,accepts);
-        const frame=etapa=>etapa?void monitorFicha.captura(vinculo,browser,state,etapa,()=>capturarCamposMarketplace(page,draft,accepts)):monitorFicha.invalidar(vinculo);
+        const frame=etapa=>etapa?void monitorFicha.captura(vinculo,browser,state,etapa,desde=>pantallaPanel.leer(desde)):monitorFicha.invalidar(vinculo);
         const r = await prepareMarketplaceDraft(page, draft, files, { accepts, alive: sigueActiva, owner: grant.sub, ...(vinculo?{monitor:frame}:{}) });
         if (nuevaId && r.ready && r.published === false && sigueActiva()) marketplaceTasksInTab.set(page, { productId: draft.productId, tabId: nuevaId, owner: grant.sub });
         else if (nuevaId && r.ready) return { ready: false, published: false, step: 'formulario_nuevo', reason: 'La ficha aislada dejó de estar activa. No publiqué.' };
@@ -297,7 +299,7 @@ async function ventasBridge(req, res, pathname) {
         };
         if (!activa()) return { published: false, step: 'formulario_nuevo', reason: 'La ficha aislada aprobada ya no es la activa. No pulsé Publicar.' };
         if(identidad)vinculo=monitorFicha.retomar(identidad,grant.sub,page,cmd.tabId,accepts);
-        const frame=etapa=>etapa?void monitorFicha.captura(vinculo,browser,state,etapa,()=>capturarCamposMarketplace(page,cmd,accepts)):monitorFicha.invalidar(vinculo);
+        const frame=etapa=>etapa?void monitorFicha.captura(vinculo,browser,state,etapa,desde=>pantallaPanel.leer(desde)):monitorFicha.invalidar(vinculo);
         return publishMarketplaceDraft(page, cmd, {
           accepts, owner: grant.sub, alive: activa, ledger: marketplaceLedger,
           fixtureOrigin: prueba ? new URL(prueba).origin : undefined, ...(vinculo?{monitor:frame}:{}),
@@ -519,6 +521,8 @@ const browser = new BrowserController({
   config,
   onChange: () => { browserReady = Boolean(browser.ready); monitorFicha.comprobar(browser,state); changed(); }
 });
+
+const pantallaPanel=crearFuentePantallaPanel(browser);
 
 const control = {
   getMode: () => state.mode,
