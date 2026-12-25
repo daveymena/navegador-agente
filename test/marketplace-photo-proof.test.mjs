@@ -1,0 +1,91 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {chromium} from 'playwright';
+import {prepareMarketplaceDraft,inspectMarketplaceDraft,publishMarketplaceDraft} from '../marketplace-draft.mjs';
+const draft={productId:422,title:'Gimnasio Piano para Bebes 6951',price:80000,description:'Ficha reproducida, no real.',category:['Bebés y niños'],condition:'Nuevo',photosSource:'a'.repeat(64)};
+const owner=25,accepts=u=>u==='about:blank';
+const params={owner,accepts};
+const svg=c=>'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="'+c+'"/></svg>';
+const file=c=>({name:'foto-'+c+'.svg',mimeType:'image/svg+xml',buffer:Buffer.from(svg(c)),hash:c});
+const imgSrc=c=>'data:image/svg+xml,'+encodeURIComponent(svg(c));
+const html=(remove=true)=>`<!doctype html><meta charset=utf-8><body>
+ <section id=photos><div id=count>Fotos · 0/10</div><button type=button id=add onclick=f.click()>Añadir fotos</button>
+ <input id=f type=file multiple hidden><div id=gallery></div></section>
+ <label>Ubicación<input value=Cali></label><label>Título<input id=t></label><label>Precio<input id=p></label>
+ <label>Categoría<select id=c><option>Selecciona la categoría</option><option>Bebés y niños</option><option>Varios</option></select></label>
+ <label>Estado<select id=e><option>Selecciona el estado</option><option>Nuevo</option><option>Usado</option></select></label>
+ <label>Descripción<textarea id=d></textarea></label>
+ <aside><h2>Vista previa</h2><p>Publicado hace unos segundos en Cali</p><div id=preview></div><div id=sidebar></div></aside>
+ <button id=next onclick="window.siguientes++">Siguiente</button><button id=publish onclick="window.publicaciones++">Publicar</button>
+ <script>window.cargas=0;window.siguientes=0;window.publicaciones=0;
+ f.onchange=ev=>{window.cargas++;document.getElementById('count').textContent='Fotos · '+ev.target.files.length+'/10';
+ for(const foto of ev.target.files){
+ const row=document.createElement('div'),img=new Image(64,64);img.src=URL.createObjectURL(foto);row.append(img);
+ if(${remove}) {const btn=document.createElement('button');btn.setAttribute('aria-label','Quitar foto');btn.type='button';row.append(btn);}
+ gallery.append(row);
+ // A preview of the very same upload is valid; don't use it as the
+ // identity of a photo inside the form's own attachment controls.
+ const copy=new Image(64,64);copy.src=img.src;preview.append(copy);
+ }}</script></body>`;
+const obs=page=>page.evaluate(()=>[window.cargas,window.siguientes,window.publicaciones]);
+async function setup(browser,remove=true,photos=[file('red')]){
+ const page=await browser.newPage();await page.setContent(html(remove));
+ const prep=await prepareMarketplaceDraft(page,draft,photos,params);assert.equal(prep.ready,true,JSON.stringify(prep));
+ assert.equal((await inspectMarketplaceDraft(page,draft,photos.length,params)).state,'ready');
+ return page;
+}
+for(const remove of [true,false]) test('identidad de adjuntos '+(remove?'por botón quitar':'por sección contador+carga')+': avatares tardíos y preview no alteran la ficha, foto sustituida bloquea',async()=>{
+ const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_EXECUTABLE_PATH,args:['--no-sandbox']});
+ try {
+ const page=await setup(browser,remove);
+ // reproduce unrelated late-loaded images and DOM order changes seen on a
+ // real social page, while the approved gallery stays byte-for-byte intact.
+ await page.evaluate(src=>{const img=new Image(64,64);img.src=src;document.querySelector('#sidebar').append(img);document.querySelector('aside').prepend(document.querySelector('#preview'));},imgSrc('blue'));
+ await page.locator('#sidebar img').evaluate(el=>el.decode());
+ assert.equal((await inspectMarketplaceDraft(page,draft,1,params)).state,'ready');
+ // Verify through the publication entry point without any click: ledger
+ // refuses reservation before transition. This is a synthetic document.
+ const ledger={get:()=>null,set:()=>{throw Error('QA no publica')}};
+ const result=await publishMarketplaceDraft(page,{...draft,city:'Cali',aprobacion:'qa-proof-001'}, {...params,ledger});
+ assert.equal(result.step,'registro_no_disponible',JSON.stringify(result));
+ assert.deepEqual(await obs(page),[1,0,0]);
+ // Preview still shows the original; replacing the actual attachment must
+ // fail even if count is the same and old original is on the page.
+ await page.locator('#gallery img').evaluate((el,src)=>{el.src=src;},imgSrc('green'));
+ await page.locator('#gallery img').evaluate(el=>el.decode());
+ assert.equal((await inspectMarketplaceDraft(page,draft,1,params)).state,'blocked');
+ const tekrar=await prepareMarketplaceDraft(page,draft,[file('red')],params);
+ assert.equal(tekrar.ready,false);assert.equal(tekrar.step,'reanudar_formulario');
+ // Preparing again must not bless another image for the same files.
+ assert.equal((await inspectMarketplaceDraft(page,draft,1,params)).state,'blocked');
+ const blocked=await publishMarketplaceDraft(page,{...draft,city:'Cali',aprobacion:'qa-proof-002'}, {...params,ledger});
+ assert.equal(blocked.step,'ficha');assert.match(blocked.diagnosticoFicha,/galeria/);
+ assert.deepEqual(await obs(page),[1,0,0]);
+ } finally{await browser.close();}
+});
+test('cambio de título, precio, categoría, estado, descripción, contador y orden de fotos no se repara ni se publica',async()=>{
+ const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_EXECUTABLE_PATH,args:['--no-sandbox']});
+ try{
+ const page=await setup(browser,true,[file('red'),file('green')]);
+ const ledger={get:()=>null,set:()=>assert.fail('no se llega a reserva')};
+ const cases=[
+ ['titulo',()=>page.locator('#t').fill('Otro titulo'),()=>page.locator('#t').fill(draft.title)],
+ ['precio',()=>page.locator('#p').fill('90000'),()=>page.locator('#p').fill('80000')],
+ ['categoria',()=>page.locator('#c').selectOption('Varios'),()=>page.locator('#c').selectOption('Bebés y niños')],
+ ['estado',()=>page.locator('#e').selectOption('Usado'),()=>page.locator('#e').selectOption('Nuevo')],
+ ['descripcion',()=>page.locator('#d').fill('Otro copy'),()=>page.locator('#d').fill(draft.description)],
+ ['contador_fotos',()=>page.locator('#count').evaluate(el=>el.textContent='Fotos · 1/10'),()=>page.locator('#count').evaluate(el=>el.textContent='Fotos · 2/10')],
+ ['galeria_cambio',()=>page.locator('#gallery').evaluate(el=>el.prepend(el.lastElementChild)),()=>page.locator('#gallery').evaluate(el=>el.prepend(el.lastElementChild))]
+ ];
+ for(const [motivo,modify,restore] of cases){
+ await modify();
+ assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'blocked');
+ const result=await publishMarketplaceDraft(page,{...draft,city:'Cali',aprobacion:'qa-proof-003'}, {...params,ledger});
+ assert.equal(result.step,'ficha');
+ // El guard de precio/título propio puede bloquear antes del diagnóstico.
+ if(motivo!=='titulo')assert.equal(result.diagnosticoFicha,motivo);
+ assert.deepEqual(await obs(page),[1,0,0]);await restore();
+ }
+ assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'ready');
+ }finally{await browser.close();}
+});

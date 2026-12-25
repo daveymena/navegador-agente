@@ -390,43 +390,99 @@ function validResumeDraft(draft) {
     && typeof draft.photosSource === 'string' && /^[0-9a-f]{64}$/.test(draft.photosSource);
 }
 
+/** Captura exclusivamente evidencia observable; los orígenes de imágenes se
+ * comparan dentro del proceso y nunca se devuelven al usuario ni se descargan.
+ * La región de adjuntos se identifica por contador y control de carga, o
+ * controles de quitar foto únicos. Si no es inequívoca, conserva la guarda
+ * estricta de página completa (no se eligen N imágenes arbitrarias). */
 async function fotosVisibles(page) {
-  // El contador por sí solo no distingue reemplazar una foto por otra.
   return page.evaluate(() => {
-    const visibles = [...document.querySelectorAll('img[src],img[srcset],[style*="background-image"]')];
-    const urls = visibles.flatMap(el => {
-      const r = el.getBoundingClientRect();
-      const style = getComputedStyle(el);
-      if (r.width < 24 || r.height < 24 || !el.getClientRects().length || style.visibility !== 'visible') return [];
-      const source = el instanceof HTMLImageElement
-        ? (el.complete && el.naturalWidth ? el.currentSrc || el.src : '')
-        : style.backgroundImage;
-      return source && source !== 'none' ? [source] : [];
-    });
-    return { epoch: performance.timeOrigin, urls: [...new Set(urls)] };
+    const visible = el => {
+      const style=getComputedStyle(el);
+      return !!el.getClientRects().length && style.visibility==='visible' && style.display!=='none';
+    };
+    const sources = root => {
+      const imgs=[...root.querySelectorAll('img[src],img[srcset],[style*="background-image"]')];
+      return [...new Set(imgs.flatMap(el=>{
+        const r=el.getBoundingClientRect();
+        if(r.width<24||r.height<24||!visible(el))return [];
+        const source=el instanceof HTMLImageElement
+          ? (el.complete&&el.naturalWidth?el.currentSrc||el.src:'')
+          : getComputedStyle(el).backgroundImage;
+        return source&&source!=='none'?[source]:[];
+      }))];
+    };
+    const labels = [...document.querySelectorAll('button,[role="button"]')].filter(visible);
+    const label = el => (el.getAttribute('aria-label')||el.innerText||'').trim();
+    const add = labels.filter(el=>/^(?:añadir fotos|agregar fotos|add photos)(?:\b|$)/i.test(label(el)));
+    const files = [...document.querySelectorAll('input[type="file"]')].filter(el=>!el.disabled);
+    const isCounter = value => /^(?:se han )?adjuntado\s+\d+\s+fotos?\b|^\d+\s+photos? (?:attached|added)\b|^(?:fotos|photos)\s*[·•:]?\s*\d+\s*\/\s*10\b|^\d+\s*\/\s*10$/i.test(value.trim());
+    const leafCounters=[...document.querySelectorAll('div,span,p,label,small')].filter(el=>(el.textContent||'').length<=160&&isCounter(el.textContent||'')&&visible(el)&&isCounter(el.innerText||'')&&
+      ![...el.children].some(x=>visible(x)&&isCounter(x.innerText||'')));
+    const counter=leafCounters.length===1?leafCounters[0]:null;
+    const upload=add.length===1?add[0]:add.length===0&&files.length===1?files[0]:null;
+    let region=null;
+    if(counter&&upload){
+      let el=upload;
+      // El ancestro común más pequeño debe ser una sección de fotos, no un
+      // formulario con títulos, precios, ubicación o contenido de vista previa.
+      while(el&&el!==document.body&&el!==document.documentElement&&!el.contains(counter))el=el.parentElement;
+      if(el&&el!==document.body&&el!==document.documentElement&&
+        !el.querySelector('input:not([type="file"]):not([type="hidden"]),textarea,select,[role="textbox"],[role="combobox"],[contenteditable="true"]')&&
+        ![...el.querySelectorAll('h1,h2,h3,[role="heading"]')].some(x=>/vista previa|preview/i.test(x.innerText||'')))region=el;
+    }
+    const remove=labels.filter(el=>/^(?:eliminar|quitar|borrar) (?:la )?(?:foto|imagen)(?:\s+\d+)?$|^(?:remove|delete) (?:photo|image)(?:\s+\d+)?$/i.test(label(el)));
+    let rows=null;
+    if(remove.length>0&&remove.length<=8){
+      const found=[];
+      for(const control of remove){
+        let match=null,el=control.parentElement;
+        for(let i=0;i<5&&el&&el!==document.body&&el!==document.documentElement;i++,el=el.parentElement){
+          if(remove.filter(r=>el.contains(r)).length!==1||el.querySelector('input,textarea,select,[role="textbox"],[role="combobox"]'))break;
+          const one=sources(el);
+          if(one.length===1){match=one[0];break;}
+          if(one.length>1)break;
+        }
+        if(!match){found.length=0;break;}
+        found.push(match);
+      }
+      if(found.length===remove.length&&new Set(found).size===found.length)rows=found;
+    }
+    return {epoch:performance.timeOrigin,urls:sources(document),region:region?sources(region):null,rows};
   });
 }
-async function fotoYDocumento(page, expected, anteriores) {
-  const gallery = await fotosVisibles(page);
-  if (!anteriores || !gallery.epoch || anteriores.epoch !== gallery.epoch || gallery.urls.length > 150) return null;
-  // Deben aparecer recursos nuevos tras la carga: avatares u otras imágenes
-  // que ya estaban dibujadas no prueban la identidad de los adjuntos.
-  const nuevas = gallery.urls.filter(url => !anteriores.urls.includes(url));
-  if (nuevas.length < expected) return null;
-  return createHash('sha256').update(JSON.stringify({ epoch: gallery.epoch, nuevas })).digest('hex');
+async function fotoYDocumento(page, expected, anteriores, modo) {
+  const gallery=await fotosVisibles(page);
+  if(!anteriores||!gallery.epoch||anteriores.epoch!==gallery.epoch||gallery.urls.length>150)return {reason:'documento'};
+  // Una vez fijado un método no se puede degradar a otro, ni elegir un
+  // subconjunto diferente si desaparece la galería. Conserva orden de fotos.
+  const nuevas=(urls,prev)=>urls?.filter(url=>!prev.includes(url))??null;
+  const filas=gallery.rows?.length===expected?nuevas(gallery.rows,anteriores.urls):null;
+  const zona=anteriores.region!==null?nuevas(gallery.region,anteriores.region):null;
+  const tipo=modo||(gallery.rows!==null?'adjuntos':anteriores.region!==null?'region':'pagina');
+  const fuentes=tipo==='adjuntos'&&filas?.length===expected?filas:
+    tipo==='region'&&zona?.length===expected?zona:tipo==='pagina'?nuevas(gallery.urls,anteriores.urls):null;
+  if(!fuentes||fuentes.length<expected||(tipo!=='pagina'&&fuentes.length!==expected))return {reason:'galeria'};
+  return {tipo,huella:createHash('sha256').update(JSON.stringify({epoch:gallery.epoch,tipo,fuentes})).digest('hex')};
 }
-
-async function firmaVerificada(page, draft, count, category, anteriores) {
-  const title = await textField(page, L.title);
-  const price = await textField(page, L.price);
-  const description = await textField(page, L.description);
-  const currentCategory = await selectedCategory(await findCategory(page));
-  if (!(title && price && description) || currentCategory !== category || !await selectCondition(page, draft.condition, {}, true)
-    || await valueOf(title) !== draft.title || (await valueOf(price)).replace(/[^0-9]/g, '') !== String(draft.price)
-    || await valueOf(description) !== draft.description) return null;
-  const body = await page.locator('body').innerText({ timeout: TIME });
-  if (PHOTO_UPLOAD_ERROR.test(body) || renderedPhotoCount(body) !== count) return null;
-  return fotoYDocumento(page, count, anteriores);
+const coincideFirma=(actual,guardada)=>!!actual?.huella&&actual.tipo===guardada?.tipo&&actual.huella===guardada.huella;
+const etiquetaFirma=reason=>({titulo:'título',precio:'precio',descripcion:'descripción',categoria:'categoría',estado:'condición',contador_fotos:'contador de fotos',documento:'documento del formulario',galeria:'galería de adjuntos',galeria_cambio:'identidad u orden de las fotos',sin_evidencia:'identidad de adjuntos',lectura_no_verificada:'lectura de la ficha'})[reason]||'verificación de la ficha';
+function falloFirma(actual){
+  const reason=actual?.reason||(actual?.huella?'galeria_cambio':'lectura_no_verificada');
+  return {diagnosticoFicha:reason,detalle:etiquetaFirma(reason)};
+}
+async function firmaVerificada(page, draft, count, category, anteriores, modo) {
+  const title=await textField(page,L.title);
+  if(!title||await valueOf(title)!==draft.title)return {reason:'titulo'};
+  const price=await textField(page,L.price);
+  if(!price||(await valueOf(price)).replace(/[^0-9]/g,'')!==String(draft.price))return {reason:'precio'};
+  const description=await textField(page,L.description);
+  if(!description||await valueOf(description)!==draft.description)return {reason:'descripcion'};
+  if(await selectedCategory(await findCategory(page))!==category)return {reason:'categoria'};
+  if(!await selectCondition(page,draft.condition,{},true))return {reason:'estado'};
+  const body=await page.locator('body').innerText({timeout:TIME});
+  if(PHOTO_UPLOAD_ERROR.test(body)||renderedPhotoCount(body)!==count)return {reason:'contador_fotos'};
+  return fotoYDocumento(page,count,anteriores,modo);
 }
 
 async function esFormularioVacio(page) {
@@ -481,9 +537,9 @@ export async function inspectMarketplaceDraft(page, draft, count, {
     const same = await verificaFichaParcial(page, saved, draft).catch(() => false);
     return same && revisaRuta() ? { state: 'partial' } : { state: 'blocked' };
   }
-  if (!saved.ready || saved.photoCount !== count || !saved.resume.proof) return { state: 'blocked' };
-  const current = await firmaVerificada(page, draft, count, saved.resume.category, saved.resume.anteriores).catch(() => null);
-  if (!current || current !== saved.resume.proof || !revisaRuta()) return { state: 'blocked' };
+  if (!saved.ready || saved.photoCount !== count || !saved.resume.proof?.huella) return { state: 'blocked' };
+  const current = await firmaVerificada(page, draft, count, saved.resume.category, saved.resume.anteriores,saved.resume.proof.tipo).catch(() => null);
+  if (!coincideFirma(current,saved.resume.proof) || !revisaRuta()) return { state: 'blocked' };
   const ciudad = await ciudadVisibleDeFichaMarketplace(page);
   if (!revisaRuta()) return { state: 'blocked' };
   return { state: 'ready', files: count, categoria: saved.resume.category, ...(ciudad ? { ciudad } : {}) };
@@ -534,6 +590,13 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
     if (state.state !== 'partial') return failure('reanudar_formulario', 'La ficha parcial cambió o ya no está verificable. No abrí otra ni cargué fotos.');
   }
   if (saved?.identity !== identity && saved) return failure('formulario', 'Ya hay otra ficha en esta pestaña. Abre un formulario nuevo para no sobrescribirla.');
+  // Una ficha con fotos ya entregadas no puede adquirir otra huella bajo
+  // la misma aprobación por volver a preparar. Solo lectura de la original.
+  if(saved?.resume&&saved.photoAttempt){
+    const estado=await inspectMarketplaceDraft(page,draft,files.length,{accepts,alive,owner});
+    if(estado.state!=='ready')return failure('reanudar_formulario','La ficha o sus fotos originales ya no coinciden. No cambié los campos ni repetí la carga.');
+    return {ready:true,published:false,step:'revision',files:estado.files,url:page.url(),categoria:estado.categoria,...(estado.ciudad?{ciudad:estado.ciudad}:{})};
+  }
   const firstTitle = await textField(page, L.title);
   if (!firstTitle || !routeStillValid()) return failure('titulo', 'No encontré un único campo de título.');
   if (!saved && normalize(await valueOf(firstTitle))) return failure('formulario', 'La ficha ya tiene datos y no está vinculada a este pedido.');
@@ -974,14 +1037,17 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
   if (!accepts(page.url()) || !alive()) return out('formulario', 'La página cambió o se pausó el control. No pulsé nada.');
   // Si el campo de título es visible debe seguir siendo el aprobado (en un paso posterior ya no se muestra).
   const titleNow = await textField(page, L.title);
-  if (titleNow && await valueOf(titleNow) !== expected.title) return out('ficha', 'El título del formulario ya no es el aprobado. No pulsé nada.');
+  if (titleNow && await valueOf(titleNow) !== expected.title) return out('ficha', 'El título del formulario ya no es el aprobado. No pulsé nada.',{diagnosticoFicha:'titulo'});
 
   // Si la ficha recibió una evidencia completa, también se exige al reutilizarla
   // con una aprobación posterior; el contador solo no detecta un reemplazo.
-  if (saved.resume?.proof) {
-    const current = await firmaVerificada(page, saved.resume.draft, saved.photoCount, saved.resume.category, saved.resume.anteriores).catch(() => null);
-    if (current !== saved.resume.proof || !accepts(page.url()) || !alive()) return out('ficha',
-      'La ficha o sus fotos cambiaron después de verificarlas. No pulsé Siguiente ni Publicar.');
+  if (saved.resume) {
+    if(Number.isSafeInteger(owner)&&owner!==saved.resume.owner)return out('ficha','La ficha corresponde a otro negocio. No pulsé nada.');
+    if(!saved.resume.proof?.huella)return out('ficha','No pude comprobar la identidad de las fotos originales. No pulsé Siguiente ni Publicar.',{diagnosticoFicha:saved.resume.proof?.reason||'sin_evidencia'});
+    const current=await firmaVerificada(page,saved.resume.draft,saved.photoCount,saved.resume.category,saved.resume.anteriores,saved.resume.proof.tipo).catch(()=>null);
+    if(!coincideFirma(current,saved.resume.proof)||!accepts(page.url())||!alive()){
+      const d=falloFirma(current);return out('ficha','La ficha o sus fotos cambiaron después de verificarlas ('+d.detalle+'). No pulsé Siguiente ni Publicar.',{diagnosticoFicha:d.diagnosticoFicha});
+    }
   }
   const confirmedPhotos = await verifyMarketplacePhotos(page, saved.photoCount, () => accepts(page.url()) && alive(), { waitMs: 1800 });
   if (!confirmedPhotos.ready) return out(confirmedPhotos.step, confirmedPhotos.reason + ' No pulsé Siguiente ni Publicar.');
@@ -991,6 +1057,12 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
   const sigue = () => accepts(page.url()) && alive();
   if (!expectedCity || !await selectMarketplaceCity(page, expectedCity, expected.city, sigue).catch(() => false)) return failCity();
   await etapaMonitor('ubicacion');
+  if(saved.resume){
+    const current=await firmaVerificada(page,saved.resume.draft,saved.photoCount,saved.resume.category,saved.resume.anteriores,saved.resume.proof.tipo).catch(()=>null);
+    if(!coincideFirma(current,saved.resume.proof)||!sigue()){
+      const d=falloFirma(current);return out('ficha','La ficha o sus fotos cambiaron al confirmar ubicación ('+d.detalle+'). No pulsé Siguiente ni Publicar.',{diagnosticoFicha:d.diagnosticoFicha});
+    }
+  }
 
   let clickedPublish = false;
   let after = '';

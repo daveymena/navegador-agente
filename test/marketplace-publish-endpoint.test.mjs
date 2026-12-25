@@ -11,17 +11,17 @@ const sign = (scope, extras = {}) => {
   return body + '.' + createHmac('sha256', Buffer.from(secret, 'hex')).update(body).digest('hex');
 };
 const testThumb = n => 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><text x="10" y="30">${n}</text></svg>`);
-const form = '<!doctype html><meta charset=utf-8><title>Crear publicación</title><body><div id=cnt>Fotos · 0/10 Puedes añadir un máximo de 10 fotos</div><div id=s1>' +
-  '<button type=button id=addp onclick="document.getElementById(\'f\').click()">Añadir fotos o arrastrar y soltar</button><input id=f type=file multiple style="display:none">' +
+const form = '<!doctype html><meta charset=utf-8><title>Crear publicación</title><body><div id=s1><section id=adjuntos><div id=cnt>Fotos · 0/10 Puedes añadir un máximo de 10 fotos</div>' +
+  '<button type=button id=addp onclick="document.getElementById(\'f\').click()">Añadir fotos o arrastrar y soltar</button><input id=f type=file multiple style="display:none"><div id=gallery></div></section>' +
   '<label>Ubicación<input id=ciudad value="Cali"></label><div role=listbox id=cityOptions></div>' +
   '<label>Título<input id=t></label><label>Precio<input id=p></label>' +
   '<label>Categoría<select><option>Selecciona la categoría</option><option>Juguetes y juegos</option></select></label>' +
   '<label>Estado<select><option>Selecciona el estado</option><option>Nuevo</option></select></label>' +
   '<label>Descripción<textarea id=d></textarea></label>' +
   '<button type=button id=sig style="position:fixed;left:100px;top:100px;width:120px;height:40px" onclick="document.title=\'SIG\';document.getElementById(\'s1\').hidden=true;document.getElementById(\'s2\').hidden=false">Siguiente</button></div>' +
-  '<div id=s2 hidden><button type=button style="position:fixed;left:100px;top:100px;width:120px;height:40px" onclick="document.title=\'Crear publicación\';document.getElementById(\'s2\').hidden=true;document.getElementById(\'s1\').hidden=false">Atrás</button><button type=button onclick="setTimeout(()=>{history.pushState({},\'\',\'/marketplace/item/777\');document.body.innerHTML=\'<main><h1>Peluche endpoint</h1><p>Tu anuncio se publicó.</p></main>\'},300)">Publicar</button></div><h2>Vista previa</h2><p id=ciudadPreview>Publicado hace unos segundos en Cali</p>' +
-  '<div id=gallery></div>' +
-  '<script>const thumbs=' + JSON.stringify([1, 2].map(testThumb)) + ';document.getElementById("f").addEventListener("change",e=>{document.getElementById("cnt").textContent="Fotos · "+e.target.files.length+"/10 Puedes añadir un máximo de 10 fotos";for(const file of thumbs){const image=new Image(64,64);image.src=file;document.getElementById("gallery").append(image);}})<\/script>';
+  '<div id=s2 hidden><button type=button style="position:fixed;left:100px;top:100px;width:120px;height:40px" onclick="document.title=\'Crear publicación\';document.getElementById(\'s2\').hidden=true;document.getElementById(\'s1\').hidden=false;document.getElementById(\'lateSidebar\').append(document.createElement(\'img\'));document.getElementById(\'lateSidebar\').firstChild.src=thumbs[2]">Atrás</button><button type=button onclick="setTimeout(()=>{history.pushState({},\'\',\'/marketplace/item/777\');document.body.innerHTML=\'<main><h1>Peluche endpoint</h1><p>Tu anuncio se publicó.</p></main>\'},300)">Publicar</button></div><h2>Vista previa</h2><p id=ciudadPreview>Publicado hace unos segundos en Cali</p>' +
+  '<div id=lateSidebar></div>' +
+  '<script>const thumbs=' + JSON.stringify([1, 2, 3].map(testThumb)) + ';document.getElementById("f").addEventListener("change",e=>{document.getElementById("cnt").textContent="Fotos · "+e.target.files.length+"/10 Puedes añadir un máximo de 10 fotos";for(const file of thumbs.slice(0,e.target.files.length)){const image=new Image(64,64);image.src=file;document.getElementById("gallery").append(image);}})<\/script>';
 
 test('endpoint de publicación: firma obligatoria, control manual del dueño, bloqueo a Atlas y un solo intento por aprobación', async () => {
   const mock = http.createServer((req, res) => { res.setHeader('content-type', 'text/html; charset=utf-8'); res.end(form); });
