@@ -205,6 +205,61 @@ const L = {
   description: /^(descripción|descripcion|description)$/i,
 };
 
+/** Captura real recortada a los campos del formulario. No desplaza la página,
+ * no observa otras pestañas ni captura el feed/listado ni pantallas de login.
+ * Si el formulario dejó de mostrar estos campos, no hay imagen. */
+export async function capturarCamposMarketplace(page,draft,accepts=isMarketplaceForm){
+ if(!accepts(page.url()))return null;
+ const campo=async(label)=>{
+  for(const loc of [page.getByRole('textbox',{name:label}).filter({visible:true}),page.getByLabel(label).and(page.locator('input:not([type=password]):not([type=file]),textarea')).filter({visible:true})]){
+   if(await loc.count()===1)return loc.first();
+  }
+  return null;
+ };
+ try {
+  const title=await campo(L.title),price=await campo(L.price);
+  if(!title||!price)return null;
+  if(![ '',draft.title ].includes(await valueOf(title))||!['',String(draft.price)].includes(String(await valueOf(price)).replace(/[^0-9]/g,'')))return null;
+  const boxes=await Promise.all([title,price].map(loc=>loc.evaluate(el=>{
+   const r=el.getBoundingClientRect();const top=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+   if(!r.width||!r.height||r.top<0||r.left<0||r.bottom>innerHeight||r.right>innerWidth||!(top===el||el.contains(top)))return null;
+   return {x:r.x,y:r.y,w:r.width,h:r.height};
+  })));
+  if(boxes.some(b=>!b))return null;
+  const viewport=await page.evaluate(()=>{
+   const visible=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width&&r.height&&s.visibility==='visible'&&s.display!=='none'&&Number(s.opacity)>0};
+   return [...document.querySelectorAll('[role=dialog],[aria-modal=true],dialog[open]')].some(visible)?null:{w:innerWidth,h:innerHeight,scrollX,scrollY};
+  });
+  if(!viewport||!accepts(page.url()))return null;
+  let x=Math.max(0,Math.floor(Math.min(...boxes.map(b=>b.x))-8)),y=Math.max(0,Math.floor(Math.min(...boxes.map(b=>b.y))-18));
+  let right=Math.min(viewport.w,Math.ceil(Math.max(...boxes.map(b=>b.x+b.w))+8)),bottom=Math.min(viewport.h,Math.ceil(Math.max(...boxes.map(b=>b.y+b.h))+8));
+  if(right-x>700||bottom-y>480||right-x<50||bottom-y<40)return null;
+  // Si ambos campos pertenecen al mismo formulario semántico, mostrar
+  // su panel acotado (incluidas las otras etapas visibles) sin salir de él.
+  // Si no hay un único formulario verificable, conservar solo los campos
+  // exactos; jamás sustituirlo por body/main/pantalla global.
+  const priceHandle=await price.elementHandle({timeout:300});
+  try{
+   const area=await title.evaluate((el,other)=>{
+    const form=el.closest('form,[role=form]');
+    if(!form||!other||other.closest('form,[role=form]')!==form||form.querySelector('[role=log],[role=feed],article,[role=article],input[type=password]'))return null;
+    const r=form.getBoundingClientRect();
+    if(r.width>700||r.width<50||r.height<40)return null;
+    const x=Math.max(0,Math.ceil(r.left)),y=Math.max(0,Math.ceil(r.top)),right=Math.min(innerWidth,Math.floor(r.right)),bottom=Math.min(innerHeight,Math.floor(r.bottom));
+    if(right-x<50||bottom-y<40||bottom-y>700)return null;
+    for(const cx of [x+2,(x+right)/2,right-2])for(const cy of [y+2,(y+bottom)/2,bottom-2]){
+     const top=document.elementFromPoint(cx,cy);if(!top||!form.contains(top))return null;
+    }
+    return {x,y,right,bottom};
+   },priceHandle);
+   if(area){({x,y,right,bottom}=area);}
+  }finally{await priceHandle?.dispose().catch(()=>{});}
+  if(!accepts(page.url()))return null;
+  // Acotado al formulario verificado o rectángulo de sus campos exactos.
+  return await page.screenshot({type:'jpeg',quality:50,timeout:700,scale:'css',clip:{x:x+viewport.scrollX,y:y+viewport.scrollY,width:right-x,height:bottom-y}});
+ }catch{return null;}
+}
+
 // Estado no admite equivalencias: "Usado - Como nuevo" nunca vale por "Nuevo".
 async function selectCondition(page, condition, info, readOnly = false) {
   const expected = normalize(condition);
@@ -451,7 +506,7 @@ async function uploadViaChooser(page, files, saved, routeStillValid, catInfo, dr
 }
 
 // Prepara solo un formulario abierto. No existe una operación de envío en este controlador.
-export async function prepareMarketplaceDraft(page, draft, files, { accepts = isMarketplaceForm, alive = () => true, owner, resumeOnly = false } = {}) {
+export async function prepareMarketplaceDraft(page, draft, files, { accepts = isMarketplaceForm, alive = () => true, owner, resumeOnly = false, monitor } = {}) {
   const routeStillValid = () => accepts(page.url()) && alive();
   if (!routeStillValid()) return failure('formulario', 'Abre el formulario de Marketplace en esta sesión y deja el control a Atlas.');
   if (!draft || !Number.isSafeInteger(draft.productId) || draft.productId < 1
@@ -476,6 +531,8 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
     memory.set(page, saved);
   }
   saved.ready = false;
+  const etapaMonitor=async etapa=>{try{await monitor?.(etapa);}catch{}};
+  await etapaMonitor('formulario');
   let step = 'titulo';
   try {
     const catInfo = {}, conditionInfo = {};
@@ -504,6 +561,7 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
     ];
     for (const [key, operation] of operations) {
       step = key;
+      await etapaMonitor(key);
       if (!routeStillValid()) return failure(step, 'La página cambió o se pausó el control.');
       if (!await operation()) {
         const f = failure(step, 'No pude verificar un único valor. Conservé la ficha para revisar.');
@@ -518,12 +576,14 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
       }
     }
     step = 'fotos';
+    await etapaMonitor(step);
     if (!routeStillValid()) return failure(step, 'La página cambió o se pausó el control.');
     const finish = async () => {
       const confirmed = await verifyMarketplacePhotos(page, files.length, routeStillValid);
       if (!confirmed.ready) return confirmed;
       saved.ready = true;
       saved.photoCount = files.length;
+      await etapaMonitor('revision');
       await guardarContinuidad(page, saved, draft, catInfo);
       return { ready: true, published: false, step: 'revision', files: files.length, url: page.url(), ciudad: await ciudadVisibleDeFichaMarketplace(page), ...(catInfo.chosen ? { categoria: catInfo.chosen } : {}), ...(catInfo.fuzzy ? { categoriaAjustada: catInfo.fuzzy } : {}) };
     };
@@ -879,7 +939,8 @@ async function buttonNames(page) {
   return (await page.getByRole('button').filter({ visible: true }).evaluateAll(els => els.map(e => (e.innerText || e.getAttribute('aria-label') || '').trim().split('\n')[0]).filter(Boolean)).catch(() => [])).slice(0, 25);
 }
 
-export async function publishMarketplaceDraft(page, expected, { accepts = isMarketplaceForm, alive = () => true, ledger, now = () => new Date().toISOString(), waitMs = 25_000, fixtureOrigin, owner } = {}) {
+export async function publishMarketplaceDraft(page, expected, { accepts = isMarketplaceForm, alive = () => true, ledger, now = () => new Date().toISOString(), waitMs = 25_000, fixtureOrigin, owner, monitor } = {}) {
+  const etapaMonitor=async etapa=>{try{await monitor?.(etapa);}catch{}};
   const base = { ready: false, published: false };
   const out = (step, reason, extra = {}) => ({ ...base, step, reason, ...extra });
   if (!ledger || !expected || !Number.isSafeInteger(expected.productId) || !expected.aprobacion || !/^[\w.:-]{6,120}$/.test(String(expected.aprobacion))) {
@@ -917,6 +978,7 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
   const failCity = () => out('ubicacion', 'No pude comprobar que la ciudad seleccionada coincida exactamente con la del plan aprobado. No publiqué.');
   const sigue = () => accepts(page.url()) && alive();
   if (!expectedCity || !await selectMarketplaceCity(page, expectedCity, expected.city, sigue).catch(() => false)) return failCity();
+  await etapaMonitor('ubicacion');
 
   let clickedPublish = false;
   let after = '';
@@ -930,6 +992,8 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
       if (!pub.enabled) return out('publicar', 'El botón Publicar está deshabilitado: Facebook pide completar algo. No lo pulsé.', { botones: await buttonNames(page) });
       // Cuando Siguiente oculta el campo, la vista previa aún tiene que confirmar la ciudad.
       if (!await verifiedMarketplaceCity(page, expectedCity, paso > 0).catch(() => false) || !sigue()) return failCity();
+      await etapaMonitor('publicar');
+      await etapaMonitor(null);
       // Anotar ANTES de pulsar: si algo falla después, jamás se repite.
       baseline = await bodyText(page);
       intentoAt = now();
@@ -946,6 +1010,7 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
     if (next.count !== 1) return out('siguiente', 'No encontré un único botón Siguiente ni Publicar. No pulsé nada más.', { botones: await buttonNames(page) });
     if (!next.enabled) return out('siguiente', 'Siguiente está deshabilitado: falta completar algo en la ficha. No lo pulsé.', { botones: await buttonNames(page) });
     if (!await verifiedMarketplaceCity(page, expectedCity, paso > 0).catch(() => false) || !sigue()) return failCity();
+    await etapaMonitor(null);
     await next.loc.click({ timeout: 4000 });
     await new Promise(r => setTimeout(r, 1500));
   }
