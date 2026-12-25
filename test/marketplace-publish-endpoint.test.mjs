@@ -43,18 +43,21 @@ test('endpoint de publicación: firma obligatoria, control manual del dueño, bl
     assert.equal(sinFicha.ok, false);
 
     // Ficha preparada por el endpoint de borrador (abre el formulario simulado, llena, sube fotos).
-    const body = { draft: { productId: 429, title: 'Peluche endpoint', price: 89000, category: ['Juguetes y juegos'], condition: 'Nuevo', description: 'Ficha ficticia.', photosSource: '3'.repeat(64) },
+    const body = { draft: { productId: 429, title: 'Peluche endpoint', price: 89000, category: ['Juguetes y juegos'], categoryFallbacks: [], condition: 'Nuevo', description: 'Ficha ficticia.', photosSource: '3'.repeat(64) },
       images: [1, 2].map(n => ({ name: 'foto-' + n + '.jpg', mimeType: 'image/jpeg', data: jpg })) };
     const digest = createHash('sha256').update(JSON.stringify(body)).digest('hex');
     const prep = await fetch(app.baseUrl + '/api/ventaspro/marketplace-draft', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + sign('marketplace-draft', { digest }) }, body: JSON.stringify(body) });
     const prepared = await prep.json();
     assert.equal(prepared.result.ready, true, JSON.stringify(prepared));
+    assert.equal(prepared.result.categoria,'juguetes y juegos');
 
     const state = (command, sub = 1) => post('/api/ventaspro/marketplace-draft-state', { ticket: sign('marketplace-draft-state', { command, sub }) });
     const toInspect = { draft: body.draft, files: body.images.length };
     assert.equal((await state(toInspect, 2)).status, 401);
     const actual = await (await state(toInspect)).json();
     assert.equal(actual.result.state, 'ready', JSON.stringify(actual));
+    const {categoryFallbacks,...legacyDraft}=body.draft;
+    assert.equal((await (await state({...toInspect,draft:legacyDraft})).json()).result.state,'blocked');
     assert.equal((await (await state({...toInspect, draft: {...body.draft, title: 'Otra ficha'}})).json()).result.state, 'blocked');
     assert.equal((await (await publish({...cmd,city:undefined})).json()).result.step, 'ubicacion');
 

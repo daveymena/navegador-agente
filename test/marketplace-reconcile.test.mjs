@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { chromium } from 'playwright';
-import { consultarReciboMarketplace } from '../marketplace-draft.mjs';
+import { consultarReciboMarketplace, fechaPublicacionReciente } from '../marketplace-draft.mjs';
 const expected={productId:400,title:'Babero Impermeable Manga Larga Bebé',price:44900,city:'Cali',aprobacion:'test-reconcile-001'};
 const key=expected.aprobacion+':'+expected.productId;
 const at='2026-12-24T21:50:00Z';
@@ -11,6 +11,18 @@ const card=(title=expected.title)=>'<div><div>Esta publicación se está revisan
 const modal=(age='un minuto',city='Cali',title=expected.title)=>'<div role=dialog><h2>Tu publicación</h2><div>Esta publicación está en revisión</div><p>Revisaremos la publicación antes de mostrarla</p><h3>'+title+'</h3><div>$ 44 900 · Disponible · '+city+'</div><div>Publicación: hace aproximadamente '+age+'</div><div>Publicado en 1 lugar</div></div>';
 const data=fields=>({estado:'incierto',at,intentoAt:at,owner:12,productId:400,title:expected.title,price:expected.price,city:'Cali',...fields});
 const store=receipt=>({get:k=>k===key?receipt:null,set(){throw Error('La reconciliación no puede escribir');}});
+test('frontera de medianoche de UTC y COL, no aceptar otro día sin prueba fresca',()=>{
+ const check=(date,at,now,toastFresco=true)=>fechaPublicacionReciente('Disponible · Publicado el '+date,at,now,{toastFresco});
+ assert.equal(check('25/12','2026-12-25T04:05:00Z','2026-12-25T04:06:00Z'),true);
+ assert.equal(check('25/12','2026-12-25T04:05:00Z','2026-12-25T04:06:00Z',false),false);
+ assert.equal(check('24/12','2026-12-25T04:59:00Z','2026-12-25T05:00:00Z'),true);
+ assert.equal(check('25/12','2026-12-25T04:59:00Z','2026-12-25T05:00:00Z'),true);
+ assert.equal(check('25/12','2026-12-24T23:59:00Z','2026-12-25T00:00:00Z'),false);
+ assert.equal(check('25/12','2026-12-25T00:00:00Z','2026-12-25T00:01:00Z'),true);
+ assert.equal(check('25/12','2026-12-25T04:05:00Z','2026-12-25T07:00:00Z'),false);
+ assert.equal(check('26/12','2026-12-25T04:05:00Z','2026-12-25T04:06:00Z'),false);
+ assert.equal(check('25/12','2026-12-25T04:05:00Z','2026-12-25T04:04:59Z'),false);
+});
 test('recibo confirmado se lee sin navegador ni volver a publicar',async()=>{
   const r=await consultarReciboMarketplace(null,expected,{ledger:store(data({estado:'en_revision',evidencia:'fixture'})),owner:12});
   assert.equal(r.confirmado,true);assert.equal(r.estado,'en_revision');
@@ -29,6 +41,17 @@ test('lectura de listado y modal: exige identidad, recibo y frescura; legacy só
     assert.equal((await consult(data({toastFresco:true}))).confirmado,true);
     assert.equal((await consult(data({toastFresco:false}))).confirmado,false);
     assert.equal((await consult({estado:'incierto',at})).confirmado,false);
+    await page.evaluate(s=>{document.body.innerHTML=s},card().replace('24/12','25/12'));
+    const reciente={at:'2026-12-25T04:05:00Z',intentoAt:'2026-12-25T04:05:00Z',toastFresco:true};
+    const obs={now:()=> '2026-12-25T04:06:00Z'};
+    const reconciled=await consult(data(reciente),obs);
+    assert.equal(reconciled.estado,'en_revision');assert.equal(reconciled.confirmado,true);assert.equal(reconciled.url,undefined);
+    assert.equal((await consult(data({...reciente,toastFresco:false}),obs)).confirmado,false);
+    assert.equal((await consult(data({...reciente,owner:99}),obs)).confirmado,false);
+    assert.equal((await consult(data(reciente),{now:()=> '2026-12-25T07:00:00Z'})).confirmado,false);
+    await page.evaluate(s=>document.body.insertAdjacentHTML('beforeend',s),card().replace('24/12','25/12'));
+    assert.equal((await consult(data(reciente),obs)).confirmado,false);
+    await page.evaluate(s=>{document.body.innerHTML=s},card());
     await page.evaluate(s=>document.body.insertAdjacentHTML('beforeend',s),modal());
     const observed=await consult({estado:'incierto',at});
     assert.equal(observed.confirmado,false);assert.equal(observed.observado,'en_revision');

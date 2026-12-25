@@ -50,3 +50,29 @@ test("verifica la categoría de Facebook con etiqueta flotante separada y retoma
     assert.deepEqual((await flags(page)).slice(0,2), [1,0]);
   } finally { await browser.close(); }
 });
+
+test("categoría aprobada vacía no admite parecido; legacy ausente y fallback explícito conservan comportamiento", async()=>{
+ const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_EXECUTABLE_PATH,args:["--no-sandbox"]});
+ try{
+  for(const caso of [
+    {category:["Ropa y calzado"],categoryFallbacks:[],ready:false},
+    {category:["Ropa y calzado"],ready:true,selected:"Ropa y calzado de hombre"},
+    {category:["Ropa y calzado"],categoryFallbacks:["Ropa y calzado de hombre"],ready:true,selected:"Ropa y calzado de hombre"},
+    {category:["Hogar"],categoryFallbacks:[],ready:true,selected:"Hogar"},
+  ]){
+   const page=await browser.newPage();
+   const control='<button id=c role=combobox aria-label="Categoría" aria-expanded="false"><span>Categoría</span><span id=value></span></button><div id=menu role=listbox hidden><button role=option>Ropa y calzado de hombre</button><button role=option>Hogar</button></div>';
+   const setup=_html.replace(/<label>Categoría<select.*?<\/select><\/label>/,control)+`<script>
+     c.onclick=()=>{c.setAttribute('aria-expanded','true');menu.hidden=false;};
+     for(const opt of menu.children)opt.onclick=()=>{c.setAttribute('aria-expanded','false');menu.hidden=true;document.querySelector('#value').textContent=opt.textContent;};
+   </script>`;
+   await page.setContent(setup);
+   const {ready,selected,...categoria}=caso;
+   const r=await prepareMarketplaceDraft(page,{...draft,...categoria},fotos,params);
+   assert.equal(r.ready,ready,JSON.stringify(r));
+   if(!ready){assert.equal(r.step,"categoria");assert.match(r.reason,/no existe/);assert.equal(await page.locator("#value").innerText(),"");assert.deepEqual((await flags(page)).slice(0,2),[0,0]);}
+   else{assert.equal(await page.locator("#value").innerText(),selected);assert.deepEqual((await flags(page)).slice(0,2),[1,0]);if(categoria.categoryFallbacks===undefined)assert.equal((await inspectMarketplaceDraft(page,{...draft,...categoria,categoryFallbacks:[]},2,params)).state,"blocked");}
+   await page.close();
+  }
+ }finally{await browser.close();}
+});
