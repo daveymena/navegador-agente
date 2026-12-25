@@ -1,5 +1,5 @@
-// Capturas efímeras y de solo lectura, ligadas a una ficha nueva y aislada.
-// Nunca usa browser.screenshot/captureFrame, que muestran la pestaña global.
+// Vinculación efímera del monitor de Atlas con una ficha aislada.
+// No captura por su cuenta: el lector solicita la fuente compartida del panel.
 export const ETAPAS_MONITOR=new Set(['formulario','titulo','precio','categoria','estado','descripcion','fotos','revision','ubicacion','publicar']);
 export function identidadMonitorValida(x) {
  return !!x&&Number.isSafeInteger(x.intentoId)&&x.intentoId>0&&Number.isSafeInteger(x.productoId)&&x.productoId>0&&
@@ -15,9 +15,9 @@ export function crearMonitorFicha() {
   iniciar(identity,owner,page,tabId,accepts){
    if(!identidadMonitorValida(identity)||!Number.isSafeInteger(owner)||owner<1||!/^tab-[1-9][0-9]*$/.test(tabId||''))return null;
    if(actual){detener(actual);actual.page.off('framenavigated',actual.navegacion);actual.page.off('close',actual.perder);}
-   const m={identity:{...identity},owner,page,tabId,accepts,activo:true,frame:null,invalidado:false,timer:null,capturando:false,etapa:null,capturar:null,generacion:0};
+   const m={identity:{...identity},owner,page,tabId,accepts,activo:true,frame:null,invalidado:false,timer:null,capturando:false,etapa:null,capturar:null,generacion:0,desde:Date.now(),motivo:"esperando_etapa"};
    m.perder=()=>{m.invalidado=true;m.frame=null;detener(m);};
-   m.navegacion=frame=>{if(!frame||!page.mainFrame||frame===page.mainFrame())m.perder();else m.frame=null;};
+   m.navegacion=frame=>{if(!frame||!page.mainFrame||frame===page.mainFrame())m.perder();else {m.generacion++;m.frame=null;}};
    page.on('framenavigated',m.navegacion);page.on('close',m.perder);actual=m;return m;
   },
   retomar(identity,owner,page,tabId,accepts){
@@ -27,35 +27,31 @@ export function crearMonitorFicha() {
    actual.activo=true;actual.frame=null;actual.accepts=accepts;return actual;
   },
   cerrar(m){if(m&&actual===m){detener(m);m.generacion++;m.activo=false;m.frame=null;m.etapa=null;m.capturar=null;}},
-  async captura(m,browser,state,etapa,capturar){
+  // Registrar etapa no bloquea el flujo ni inicia un temporizador de capturas.
+  captura(m,browser,state,etapa,capturar){
    if(!m||!ETAPAS_MONITOR.has(etapa)||!vigente(m,browser,state,m.accepts))return;
-   m.etapa=etapa;m.capturar=capturar;
-   const tomar=async()=>{
-    if(m.capturando||!m.capturar||!m.etapa||!vigente(m,browser,state,m.accepts))return;
-    m.capturando=true;
-    const actualEtapa=m.etapa,url=m.page.url(),generacion=m.generacion;let cambiado=false;
-    const invalidar=()=>{cambiado=true};
-    m.page.on('framenavigated',invalidar);m.page.on('close',invalidar);
-    try{
-     let timer;
-     const bytes=await Promise.race([Promise.resolve().then(m.capturar),new Promise(resolve=>{timer=setTimeout(()=>resolve(null),1900)})]).finally(()=>clearTimeout(timer));
-     if(!bytes||!Buffer.isBuffer(bytes)||bytes.length<4||bytes.length>240000||bytes[0]!==255||bytes[1]!==216||bytes[2]!==255||cambiado||m.page.url()!==url||!vigente(m,browser,state,m.accepts)||!m.capturar||m.generacion!==generacion){if(m.generacion===generacion)m.frame=null;return;}
-     // Captura del compositor real; la etapa puede avanzar mientras se dibuja.
-     m.frame={etapa:actualEtapa,fecha:Date.now(),jpeg:bytes.toString('base64')};
-    }catch{m.frame=null;}
-    finally{m.capturando=false;m.page.off('framenavigated',invalidar);m.page.off('close',invalidar);}
-   };
-   if(!m.timer){m.timer=setInterval(()=>void tomar(),900);m.timer.unref?.();}
-   await tomar();
+   m.etapa=etapa;m.capturar=capturar;m.motivo="esperando_pantalla";
   },
   invalidar(m){if(m&&actual===m){detener(m);m.generacion++;m.frame=null;m.etapa=null;m.capturar=null;}},
   perder(){actual?.perder();},
   comprobar(browser,state){if(actual&&(state.mode!=='agent'||state.activeTaskId||browser.page!==actual.page||browser.activeId!==actual.tabId||actual.page.isClosed()||!actual.accepts(actual.page.url())))actual.perder();},
-  leer(identity,owner,browser,state,ocupado){
+  async leer(identity,owner,browser,state,ocupado){
    const m=actual;
-   if(m?.activo&&(state.mode!=='agent'||state.activeTaskId||browser.page!==m.page||browser.activeId!==m.tabId||m.page.isClosed()||!m.accepts(m.page.url())))m.perder();
-   if(!ocupado||!m||m.owner!==owner||!igual(identity,m.identity)||!vigente(m,browser,state,m.accepts)||!m.frame||Date.now()-m.frame.fecha>6500)return null;
-   return {...m.frame,intentoId:m.identity.intentoId,productoId:m.identity.productoId,jobId:m.identity.jobId};
+   if(!m||m.owner!==owner||!igual(identity,m.identity))return {frame:null,diagnostico:"sin_vinculo"};
+   if(m.activo&&(state.mode!=="agent"||state.activeTaskId||browser.page!==m.page||browser.activeId!==m.tabId||m.page.isClosed()||!m.accepts(m.page.url())))m.perder();
+   if(!ocupado||!vigente(m,browser,state,m.accepts))return {frame:null,diagnostico:"vinculo_no_activo"};
+   if(!m.capturar||!m.etapa)return {frame:null,diagnostico:"esperando_etapa"};
+   const etapa=m.etapa,generacion=m.generacion,url=m.page.url();
+   try{
+     const lectura=await m.capturar(m.desde);
+     if(m.generacion!==generacion||!vigente(m,browser,state,m.accepts)||m.page.url()!==url)return {frame:null,diagnostico:"vinculo_cambio"};
+     const bytes=lectura?.bytes;
+     if(!bytes)return {frame:null,diagnostico:"pantalla_no_disponible"};
+     if(lectura.segura!==true)return {frame:null,diagnostico:"pantalla_no_apta"};
+     if(!Buffer.isBuffer(bytes)||bytes.length<4||bytes.length>240000||bytes[0]!==255||bytes[1]!==216||bytes[2]!==255)return {frame:null,diagnostico:"formato_o_tamano"};
+     if(!Number.isSafeInteger(lectura.fecha)||lectura.fecha<m.desde||Date.now()-lectura.fecha>6500)return {frame:null,diagnostico:"pantalla_no_reciente"};
+     return {frame:{etapa,fecha:lectura.fecha,jpeg:bytes.toString("base64"),intentoId:m.identity.intentoId,productoId:m.identity.productoId,jobId:m.identity.jobId},diagnostico:"pantalla_vinculada"};
+   }catch{return {frame:null,diagnostico:"pantalla_no_disponible"}}
   },
  };
 }
