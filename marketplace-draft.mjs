@@ -349,7 +349,7 @@ async function selectCondition(page, condition, info, readOnly = false) {
 const PHOTO_UPLOAD_ERROR = /(?:lo sentimos[^.\n]{0,80}(?:error|intentarlo)|no (?:pudimos|se pudo) (?:subir|cargar|procesar|adjuntar).{0,45}(?:foto|imagen)|error al (?:subir|cargar|procesar).{0,45}(?:foto|imagen)|(?:could not|couldn.t|unable to) (?:upload|process).{0,45}(?:photo|image))/i;
 
 function renderedPhotoCount(visible) {
-    const numbers = [...visible.matchAll(/(?:se han )?adjuntado\s+(\d+)\s+foto(?:s)?\b|(\d+)\s+photos? (?:attached|added)\b|\b(?:fotos|photos)\s*[·•:]\s*(\d+)\s*\/\s*10\b|(?:^|\n)\s*(\d+)\s*\/\s*10\s*(?:\n|$)/gim)]
+    const numbers = [...visible.matchAll(/(?:se han )?adjuntado\s+(\d+)\s+foto(?:s)?\b|(\d+)\s+photos? (?:attached|added)\b|\b(?:fotos|photos)\s*[·•:]?\s*(\d+)\s*\/\s*10\b|(?:^|\n)\s*(\d+)\s*\/\s*10\s*(?:\n|$)/gim)]
       .map(m => Number(m[1] ?? m[2] ?? m[3] ?? m[4]));
     const distinct = [...new Set(numbers)];
     return distinct.length === 1 ? distinct[0] : null;
@@ -401,7 +401,7 @@ async function fotosVisibles(page) {
       const style=getComputedStyle(el);
       return !!el.getClientRects().length && style.visibility==='visible' && style.display!=='none';
     };
-    const selector='img[src],img[srcset],[style*="background-image"]';
+    const selector='img[src],img[srcset],[style*="background"],[role="img"]';
     const elementos=[...document.querySelectorAll(selector)];
     const adjuntos = root => {
       const imgs=[...root.querySelectorAll(selector)];
@@ -420,7 +420,7 @@ async function fotosVisibles(page) {
     const add = labels.filter(el=>/^(?:añadir fotos|agregar fotos|add photos)(?:\b|$)|^(?:(?:añadir|añade|agregar|agrega)\s+(?:(?:una?|más)\s+)?fotos?|add\s+(?:(?:a|more)\s+)?photos?)\s*[.:]?$/i.test(label(el)));
     const files = [...document.querySelectorAll('input[type="file"]')].filter(el=>!el.disabled);
     const isCounter = value => /^(?:se han )?adjuntado\s+\d+\s+fotos?\b|^\d+\s+photos? (?:attached|added)\b|^(?:fotos|photos)\s*[·•:]?\s*\d+\s*\/\s*10\b|^\d+\s*\/\s*10$/i.test(value.trim());
-    const leafCounters=[...document.querySelectorAll('div,span,p,label,small')].filter(el=>(el.textContent||'').length<=160&&isCounter(el.textContent||'')&&visible(el)&&isCounter(el.innerText||'')&&
+    const leafCounters=[...document.querySelectorAll('div,span,p,label,small,h1,h2,h3,h4,[role="heading"]')].filter(el=>(el.textContent||'').length<=160&&isCounter(el.textContent||'')&&visible(el)&&isCounter(el.innerText||'')&&
       ![...el.children].some(x=>visible(x)&&isCounter(x.innerText||'')));
     const counter=leafCounters.length===1?leafCounters[0]:null;
     const upload=add.length===1?add[0]:add.length===0&&files.length===1?files[0]:null;
@@ -434,7 +434,7 @@ async function fotosVisibles(page) {
         !el.querySelector('input:not([type="file"]):not([type="hidden"]),textarea,select,[role="textbox"],[role="combobox"],[contenteditable="true"]')&&
         ![...el.querySelectorAll('h1,h2,h3,[role="heading"]')].some(x=>/vista previa|preview/i.test(x.innerText||'')))region=el;
     }
-    const remove=labels.filter(el=>/^(?:eliminar|quitar|borrar) (?:la )?(?:foto|imagen)(?:\s+\d+)?$|^(?:remove|delete) (?:photo|image)(?:\s+\d+)?$/i.test(label(el)));
+    const remove=labels.filter(el=>/^(?:eliminar|quitar|borrar) (?:la |esta )?(?:foto|imagen|fotografía)(?:\s+\d+(?:\s+de\s+\d+)?)?$|^(?:remove|delete) (?:photo|image)(?:\s+\d+)?$/i.test(label(el)));
     let rows=null,rowElements=null;
     if(remove.length>0&&remove.length<=8){
       const found=[],elements=[];
@@ -443,7 +443,7 @@ async function fotosVisibles(page) {
         for(let i=0;i<5&&el&&el!==document.body&&el!==document.documentElement;i++,el=el.parentElement){
           if(remove.filter(r=>el.contains(r)).length!==1||el.querySelector('input,textarea,select,[role="textbox"],[role="combobox"]'))break;
           const one=sources(el);
-          if(one.length===1){match=one[0];const candidates=adjuntos(el);elements.push(candidates.length===1?candidates[0]:null);break;}
+          if(one.length===1){match=one[0];const candidates=adjuntos(el);elements.push(candidates.length===1?{...candidates[0],control:labels.indexOf(control)}:null);break;}
           if(one.length>1)break;
         }
         if(!match){found.length=0;break;}
@@ -503,7 +503,8 @@ async function fotoVisualDocumento(page,expected,anteriores,visuales){
   // original aunque alguien sustituya el adjunto.
   const region=gallery.rows??gallery.region;
   const fuentes=region?.filter(src=>!anteriores.urls.includes(src));
-  if(!fuentes||fuentes.length!==expected||new Set(fuentes).size!==expected)return {reason:'galeria'};
+  if(!region)return {reason:'galeria_sin_region'};
+  if(!fuentes||fuentes.length!==expected||new Set(fuentes).size!==expected)return {reason:'galeria_conteo'};
   const samples=await muestrasVisiblesMarketplace(page,anteriores.urls);
   if(!samples)return {reason:'galeria'};
   const chosen=[];
@@ -511,10 +512,14 @@ async function fotoVisualDocumento(page,expected,anteriores,visuales){
     let sample=samples.find(s=>s.src===fuentes[i]);
     if(!sample){
       const elementos=gallery.adjuntos?.filter(x=>x?.src===fuentes[i]);
-      if(elementos?.length!==1)return {reason:'galeria'};
-      sample=await muestraAdjuntoVisibleMarketplace(page,elementos[0],visuales[i]);
+      if(elementos?.length!==1)return {reason:'adjunto_ambiguo'};
+      // Si la X pertenece a la fila y tapa una esquina, la captura visual
+      // no puede probar todos los píxeles. Una fuente raster LOCAL exacta del
+      // adjunto (blob/data) sí permite comprobar el archivo completo.
+      sample=await muestraCssLocalConControl(page,elementos[0],visuales[i]);
+      if(!sample)sample=await muestraAdjuntoVisibleMarketplace(page,elementos[0],visuales[i]);
     }
-    if(!sample)return {reason:'galeria'};
+    if(!sample)return {reason:'pixeles_no_verificables'};
     if(!coincideMuestraMarketplace(visuales[i],sample)){
       return {reason:visuales.some((v,j)=>j!==i&&coincideMuestraMarketplace(v,sample))?'galeria_cambio':'galeria'};
     }
@@ -527,10 +532,65 @@ async function fotoVisualDocumento(page,expected,anteriores,visuales){
   return {tipo:'visual',huella:createHash('sha256').update(JSON.stringify({epoch,chosen})).digest('hex')};
 }
 
+// Prueba completa del archivo raster local que genera el propio formulario.
+// No hay fetch, URL remota, cookies ni screenshot de una vista previa.
+// Solo se usa si la única superposición es el botón semántico de quitar
+// foto ligado al mismo adjunto, conservando el área de la caja y proporción.
+async function muestraCssLocalConControl(page,adjunto,esperada){
+  if(!Number.isSafeInteger(adjunto.control))return null;
+  const comprobar=async()=>{
+    const g=await fotosVisibles(page),rows=g.adjuntos?.filter(x=>x?.src===adjunto.src);
+    return rows?.length===1&&rows[0].control===adjunto.control&&rows[0].index===adjunto.index;
+  };
+  if(!await comprobar())return null;
+  try{
+    const muestra=await page.evaluate(async({adjunto,ratio})=>{
+      const selector='img[src],img[srcset],[style*="background"],[role="img"]';
+      const el=document.querySelectorAll(selector)[adjunto.index];
+      const labels=[...document.querySelectorAll('button,[role="button"]')].filter(e=>!!e.getClientRects().length&&getComputedStyle(e).visibility==='visible'&&getComputedStyle(e).display!=='none');
+      const control=labels[adjunto.control];
+      if(!el||el instanceof HTMLImageElement||!control)return null;
+      const nombre=(control.getAttribute('aria-label')||control.innerText||'').trim();
+      if(!/^(?:eliminar|quitar|borrar) (?:la |esta )?(?:foto|imagen|fotografía)(?:\s+\d+(?:\s+de\s+\d+)?)?$|^(?:remove|delete) (?:photo|image)(?:\s+\d+)?$/i.test(nombre))return null;
+      const css=getComputedStyle(el),rect=el.getBoundingClientRect(),b=control.getBoundingClientRect();
+      const source=css.backgroundImage,match=source.match(/^url\("([^"]+)"\)$/);
+      if(!match||source!==adjunto.src)return null;
+      const uri=match[1];
+      if(!/^blob:/i.test(uri)&&!/^data:image\/(?:png|jpeg|webp|gif|avif);base64,/i.test(uri))return null;
+      if(uri.startsWith('blob:')&&new URL(uri).origin!==location.origin)return null;
+      if(css.backgroundRepeat!=='no-repeat'||!['100% 100%','cover','contain'].includes(css.backgroundSize)||
+        rect.width<32||rect.height<32||rect.width>1024||rect.height>1024||
+        rect.x<0||rect.y<0||rect.right>innerWidth||rect.bottom>innerHeight||
+        Math.abs(Math.log(rect.width/rect.height/ratio))>.015)return null;
+      const overlap=r=>Math.max(0,Math.min(r.right,rect.right)-Math.max(r.left,rect.left))*Math.max(0,Math.min(r.bottom,rect.bottom)-Math.max(r.top,rect.top));
+      if(overlap(b)<=0||overlap(b)/(rect.width*rect.height)>.20||b.x<rect.x+rect.width*.55||b.y>rect.y+rect.height*.35)return null;
+      if(el.children.length)return null;
+      for(let a=el;a;a=a.parentElement){const st=getComputedStyle(a);
+        if(st.opacity!=='1'||st.transform!=='none'||st.filter!=='none'||st.clipPath!=='none'||st.maskImage!=='none')return null;
+        for(const pseudo of ['::before','::after']){const ps=getComputedStyle(a,pseudo);if(ps.content!=='none'&&ps.content!=='normal'&&ps.display!=='none'&&ps.visibility==='visible')return null;}}
+      const todos=document.querySelectorAll('*');if(todos.length>20000)return null;
+      for(const otro of todos){
+        if(otro===el||otro.contains(el)||el.contains(otro)||otro===control||control.contains(otro)||otro.contains(control)&&otro.contains(el))continue;
+        if(!overlap(otro.getBoundingClientRect()))continue;
+        const st=getComputedStyle(otro);if(st.display!=='none'&&st.visibility==='visible'&&st.opacity!=='0')return null;
+      }
+      const img=new Image();img.src=uri;await img.decode();
+      if(!el.isConnected||!control.isConnected||getComputedStyle(el).backgroundImage!==source||!img.naturalWidth||!img.naturalHeight)return null;
+      const canvas=document.createElement('canvas');canvas.width=canvas.height=32;
+      const ctx=canvas.getContext('2d',{willReadFrequently:true});if(!ctx)return null;
+      ctx.fillStyle='#fff';ctx.fillRect(0,0,32,32);ctx.drawImage(img,0,0,32,32);
+      const rgba=ctx.getImageData(0,0,32,32).data,rgb=[];
+      for(let i=0;i<rgba.length;i+=4)rgb.push(rgba[i],rgba[i+1],rgba[i+2]);
+      return {src:source,ratio:img.naturalWidth/img.naturalHeight,rgb};
+    },{adjunto,ratio:esperada.ratio});
+    return muestra&&await comprobar()?muestra:null;
+  }catch{return null;}
+}
+
 // Fallback sin acceder al contenido de origen remoto: exclusivamente los
 // píxeles ya renderizados en el elemento inequívoco del adjunto, no el preview.
 async function muestraAdjuntoVisibleMarketplace(page,adjunto,esperada){
-  const selector='img[src],img[srcset],[style*="background-image"]';
+  const selector='img[src],img[srcset],[style*="background"],[role="img"]';
   const locator=page.locator(selector).nth(adjunto.index);
   let handle=null;
   const enAdjuntos=async()=>{
@@ -646,7 +706,7 @@ async function fotoYDocumento(page, expected, anteriores, modo) {
   return {tipo,huella:createHash('sha256').update(JSON.stringify({epoch:gallery.epoch,tipo,fuentes})).digest('hex')};
 }
 const coincideFirma=(actual,guardada)=>!!actual?.huella&&actual.tipo===guardada?.tipo&&actual.huella===guardada.huella;
-const etiquetaFirma=reason=>({titulo:'título',precio:'precio',descripcion:'descripción',categoria:'categoría',estado:'condición',contador_fotos:'contador de fotos',documento:'documento del formulario',galeria:'galería de adjuntos',galeria_cambio:'identidad u orden de las fotos',sin_evidencia:'identidad de adjuntos',lectura_no_verificada:'lectura de la ficha'})[reason]||'verificación de la ficha';
+const etiquetaFirma=reason=>({titulo:'título',precio:'precio',descripcion:'descripción',categoria:'categoría',estado:'condición',contador_fotos:'contador de fotos',documento:'documento del formulario',galeria:'galería de adjuntos',galeria_sin_region:'sección de adjuntos no identificada',galeria_conteo:'cantidad de miniaturas verificables distinta',adjunto_ambiguo:'adjunto ambiguo',pixeles_no_verificables:'píxeles de miniatura no verificables',galeria_cambio:'identidad u orden de las fotos',sin_evidencia:'identidad de adjuntos',lectura_no_verificada:'lectura de la ficha'})[reason]||'verificación de la ficha';
 function falloFirma(actual){
   const reason=actual?.reason||(actual?.huella?'galeria_cambio':'lectura_no_verificada');
   return {diagnosticoFicha:reason,detalle:etiquetaFirma(reason)};
@@ -739,6 +799,13 @@ async function guardarContinuidad(page, saved, draft, catInfo) {
   return false;
 }
 
+function falloPreparacion(saved){
+  const d=falloFirma(saved.resume?.proof);
+  // Diagnóstico enumerado, sin URL de imagen, datos de producto, sesión ni contenido.
+  console.warn('[Marketplace] pre-envio fotos: '+d.diagnosticoFicha);
+  return {...failure('fotos','No pude verificar las fotos cargadas ('+d.detalle+'). Revisa la ficha antes de continuar.'),diagnosticoFicha:d.diagnosticoFicha};
+}
+
 // Si el campo de fotos no es un único <input type=file> accesible, se abre el selector con el botón «Añadir fotos».
 async function uploadViaChooser(page, files, saved, routeStillValid, catInfo, draft) {
   const step = 'fotos';
@@ -759,7 +826,7 @@ async function uploadViaChooser(page, files, saved, routeStillValid, catInfo, dr
   if (!result.ready) return result;
   saved.ready = true;
   saved.photoCount = files.length;
-  if(saved.resume&&!await guardarContinuidad(page,saved,draft,catInfo)){saved.ready=false;return fail('No pude verificar las fotos cargadas. Revisa la ficha antes de continuar.');}
+  if(saved.resume&&!await guardarContinuidad(page,saved,draft,catInfo)){saved.ready=false;return falloPreparacion(saved);}
   return { ready: true, published: false, step: 'revision', files: files.length, url: page.url(), ciudad: await ciudadVisibleDeFichaMarketplace(page), ...(catInfo.chosen ? { categoria: catInfo.chosen } : {}), ...(catInfo.fuzzy ? { categoriaAjustada: catInfo.fuzzy } : {}) };
 }
 
@@ -853,7 +920,7 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
       await etapaMonitor('revision');
       if(saved.resume&&!await guardarContinuidad(page,saved,draft,catInfo)){
         saved.ready=false;
-        return failure('fotos','No pude verificar las fotos cargadas. Revisa la ficha antes de continuar.');
+        return falloPreparacion(saved);
       }
       return { ready: true, published: false, step: 'revision', files: files.length, url: page.url(), ciudad: await ciudadVisibleDeFichaMarketplace(page), ...(catInfo.chosen ? { categoria: catInfo.chosen } : {}), ...(catInfo.fuzzy ? { categoriaAjustada: catInfo.fuzzy } : {}) };
     };
