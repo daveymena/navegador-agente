@@ -1,3 +1,4 @@
+import {ciudadClaveColombia,ciudadOpcionExacta} from "./marketplace-city-key.mjs";
 import { createHash, randomUUID } from 'node:crypto';
 
 const normalize = v => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase().replace(/\s+/g, ' ');
@@ -854,9 +855,7 @@ async function bodyText(page) { return await page.locator('body').innerText().ca
 // Keep an exact city match (Cali is not Mexicali or a borough).
 const CITY_LABEL = /^(ubicaci[oó]n|location|ciudad|city)$/i;
 export function cityKey(value) {
-  if (typeof value !== 'string') return null;
-  const key = normalize(value);
-  return key && key.length <= 100 && /^[a-z0-9][a-z0-9 .,'-]*$/.test(key) ? key : null;
+  return ciudadClaveColombia(value);
 }
 function oneCity(text, city) {
   return cityKey(text) === city;
@@ -926,8 +925,8 @@ async function selectMarketplaceCity(page, city, requested, alive) {
   const exact = [];
   for (let i = 0; i < await options.count(); i++) {
     const opt = options.nth(i);
-    const label = ((await opt.innerText().catch(() => '')).trim().split(/\r?\n/)[0] || '').trim();
-    if (oneCity(label, city)) exact.push(opt);
+    const label = await opt.innerText().catch(() => '');
+    if (ciudadOpcionExacta(label, city)) exact.push(opt);
   }
   if (exact.length !== 1 || !alive()) return false;
   await exact[0].click({ timeout: 1800 });
