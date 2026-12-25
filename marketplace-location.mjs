@@ -142,21 +142,42 @@ export async function leerUbicacionMarketplaceSinArrancar(browser,{timeoutMs=150
     // breve al DOM React, sin clics ni inferencias por URL/perfil/ubicación GPS.
     const fin=Math.min(Date.now()+timeoutLecturaIndependienteMs,deadlineAt??Infinity);
     if(Date.now()>=fin)return salida(null,'timeout');
-    const urlInicial=p.url();let cambio=false;
-    // La evidencia leída viene del DOM principal; un iframe publicitario
-    // o benigno que se carga tarde NO cambia esa página ni su identidad.
-    // El main frame y el cierre invalidan SIEMPRE, incluso misma URL.
-    const invalidarFrame=frame=>{if(frame===p.mainFrame())cambio=true;};
-    const invalidar=()=>{cambio=true;};
+    let urlVigente=p.url(),epoch=0,ultimoCambio=0,invalida=null;
+    // El único target creado por nosotros puede completar una transición
+    // canónica raíz -> ID numérico de Marketplace, o una recarga del mismo
+    // filtro. Nunca se acepta una ruta de cuenta, ficha, login o país distinto.
+    const canonica=(anterior,siguiente)=>{
+     try{
+      const a=new URL(anterior),b=new URL(siguiente);
+      return esVistaFiltrosMarketplace(anterior)&&esVistaFiltrosMarketplace(siguiente)&&a.origin===b.origin&&
+       !a.search&&!a.hash&&!b.search&&!b.hash&&(/^\/marketplace\/?$/i.test(a.pathname)&&/^\/marketplace\/\d+\/?$/i.test(b.pathname)||a.pathname===b.pathname);
+     }catch{return false;}
+    };
+    const invalidarFrame=frame=>{
+     if(frame!==p.mainFrame())return;
+     const nueva=frame.url();
+     if(!esVistaFiltrosMarketplace(nueva)){invalida='ruta_no_apta';return;}
+     if(epoch>=1||!canonica(urlVigente,nueva)){invalida='filtro_temporal_navego';return;}
+     urlVigente=nueva;epoch++;ultimoCambio=Date.now();
+    };
+    const invalidar=()=>{invalida='pestana_cerrada';};
     p.on('framenavigated',invalidarFrame);p.on('close',invalidar);
+    const fallo=()=>!alive()?'control_cambio':p.isClosed()?'pestana_cerrada':invalida??(!esVistaFiltrosMarketplace(p.url())?'ruta_no_apta':p.url()!==urlVigente?'filtro_temporal_navego':null);
     let datos;try{
     do{
-     if(cambio||!alive()||p.isClosed()||p.url()!==urlInicial)return salida(null,'navegacion_o_control_cambio');
+     const antes=fallo();if(antes)return salida(null,antes);
+     if(ultimoCambio&&Date.now()-ultimoCambio<200){await new Promise(r=>setTimeout(r,Math.min(100,Math.max(0,fin-Date.now()))));continue;}
+     const muestraEpoch=epoch,muestraUrl=urlVigente;
      const restante=Math.max(1,fin-Date.now());let reloj;
-     try{datos=await Promise.race([p.evaluate(controlesUbicacionVisibles,{pestanaFondo:true}),new Promise(resolve=>{reloj=setTimeout(()=>resolve(null),restante)})]);}finally{clearTimeout(reloj);}
+     try{datos=await Promise.race([p.evaluate(controlesUbicacionVisibles,{pestanaFondo:true}),new Promise(resolve=>{reloj=setTimeout(()=>resolve(null),restante)})]);}
+     catch{const error=fallo();if(error)return salida(null,error);if(epoch!==muestraEpoch)continue;return salida(null,'error_lectura');}
+     finally{clearTimeout(reloj);}
+     const despues=fallo();if(despues)return salida(null,despues);
+     // Nunca reutilizar la lectura anterior a la transición, ni aunque
+     // contuviera una ciudad. Espera el DOM nuevo dentro del mismo plazo.
+     if(epoch!==muestraEpoch||urlVigente!==muestraUrl)continue;
      if(!datos)return salida(null,'timeout');
      const resultado=clasificarUbicacionControl(Array.isArray(datos)?datos:datos.controles);
-     if(cambio||!alive()||p.isClosed()||p.url()!==urlInicial)return salida(null,'navegacion_o_control_cambio');
      if(resultado.ubicacion||resultado.razon==='ambiguo')return salida(resultado.ubicacion,resultado.razon);
      if(['modal_visible','demasiados_controles'].includes(datos.razon))return salida(null,datos.razon);
      if(Date.now()<fin)await new Promise(r=>setTimeout(r,Math.min(200,Math.max(0,fin-Date.now()))));
@@ -171,20 +192,34 @@ export async function leerUbicacionMarketplaceSinArrancar(browser,{timeoutMs=150
  if(!page||page.isClosed()||typeof page.on!=='function'||typeof page.off!=='function')return salida(null,'pestana_no_disponible');
  const url=page.url();
  if(!esVistaFiltrosMarketplace(url))return salida(null,'ruta_no_apta');
- let cambio=false,timer;const invalidar=()=>{cambio=true};
- page.on('framenavigated',invalidar);page.on('close',invalidar);
+ let mainCambio=false,cerrada=false,iframes=0,timer;
+ const invalidarFrame=frame=>{if(typeof page.mainFrame!=='function'||!frame||frame===page.mainFrame())mainCambio=true;else iframes++;};
+ const cerrar=()=>{cerrada=true;};
+ page.on('framenavigated',invalidarFrame);page.on('close',cerrar);
+ const fin=Date.now()+timeoutMs;
+ const fallo=()=>!browser.ready||browser.page!==activa||browser.pending>0?'control_cambio':cerrada||page.isClosed()?'pestana_cerrada':mainCambio||page.url()!==url||elegir()!==page?'filtro_existente_navego':null;
  try{
-  // Si Chromium no responde, liberar el lock sin intentar recuperación ni navegar.
-  const datos=await Promise.race([page.evaluate(controlesUbicacionVisibles,page===activa?true:{pestanaFondo:true}),new Promise(resolve=>{timer=setTimeout(()=>resolve(null),timeoutMs)})]);
-  if(!datos)return salida(null,'timeout');
-  if(cambio||!browser.ready||browser.page!==activa||elegir()!==page||page.isClosed()||page.url()!==url||browser.pending>0)return salida(null,'navegacion_o_control_cambio');
-  const resultado=clasificarUbicacionControl(Array.isArray(datos)?datos:datos.controles);
-  const razones=['documento_no_visible','modal_visible','demasiados_controles','sin_ciudad','sin_contexto','control_no_visible','sin_control'];
-  const razon=resultado.ubicacion||resultado.razon==='ambiguo'?resultado.razon:razones.includes(datos.razon)?datos.razon:resultado.razon;
-  const counts=Object.fromEntries(['candidatos','visibles','contextualizados','enlacesExcluidos'].map(key=>[key,Math.min(10000,Math.max(0,Number.isSafeInteger(datos.counts?.[key])?datos.counts[key]:0))]));
-  return salida(resultado.ubicacion,razon,counts);
- }catch{return salida(null,'error_lectura');}
- finally{clearTimeout(timer);page.off('framenavigated',invalidar);page.off('close',invalidar);}
+  // No se flexibiliza la lectura anterior a un iframe: descartarla y
+  // leer una sola vez de nuevo del mismo DOM principal, sin nueva pestaña.
+  for(let vuelta=0;vuelta<2;vuelta++){
+   const antes=fallo();if(antes)return salida(null,antes);
+   const epoch=iframes;
+   let datos;
+   try{datos=await Promise.race([page.evaluate(controlesUbicacionVisibles,page===activa?true:{pestanaFondo:true}),new Promise(resolve=>{timer=setTimeout(()=>resolve(null),Math.max(1,fin-Date.now()))})]);}
+   finally{clearTimeout(timer);}
+   const despues=fallo();if(despues)return salida(null,despues);
+   if(iframes!==epoch){if(vuelta===1||Date.now()>=fin)return salida(null,'iframe_inestable');await new Promise(r=>setTimeout(r,Math.min(100,Math.max(0,fin-Date.now()))));continue;}
+   if(!datos)return salida(null,'timeout');
+   const resultado=clasificarUbicacionControl(Array.isArray(datos)?datos:datos.controles);
+   const razones=['documento_no_visible','modal_visible','demasiados_controles','sin_ciudad','sin_contexto','control_no_visible','sin_control'];
+   const razon=resultado.ubicacion||resultado.razon==='ambiguo'?resultado.razon:razones.includes(datos.razon)?datos.razon:resultado.razon;
+   const counts=Object.fromEntries(['candidatos','visibles','contextualizados','enlacesExcluidos'].map(key=>[key,Math.min(10000,Math.max(0,Number.isSafeInteger(datos.counts?.[key])?datos.counts[key]:0))]));
+   return salida(resultado.ubicacion,razon,counts);
+  }
+  return salida(null,'iframe_inestable');
+ }catch{return salida(null,fallo()??'error_lectura');}
+ finally{clearTimeout(timer);page.off('framenavigated',invalidarFrame);page.off('close',cerrar);}
+
 }
 
 /** Handler compartido con la ruta HTTP real. Las dependencias de estado y lock
@@ -198,7 +233,7 @@ export async function resolverConsultaUbicacionMarketplace(input,{verificarVenta
  bloquear();
  try{
   const {ubicacion,diagnostico}=await leerUbicacionMarketplaceSinArrancar(browser,{conDiagnostico:true,permitirLecturaIndependiente:true});
-  if(estado.mode!=='agent'||estado.activeTaskId)return {status:200,body:{ok:false,estado:'no_verificada',diagnostico:{razon:'navegacion_o_control_cambio'}}};
+  if(estado.mode!=='agent'||estado.activeTaskId)return {status:200,body:{ok:false,estado:'no_verificada',diagnostico:{razon:'control_cambio'}}};
   if(!ubicacion)return {status:200,body:{ok:false,estado:'no_verificada',diagnostico}};
   return {status:200,body:{ok:true,estado:'observada',tenantId,fuente:'filtro_marketplace_visible',ubicacion}};
  }finally{desbloquear();}
