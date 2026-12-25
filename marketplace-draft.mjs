@@ -451,6 +451,80 @@ async function fotosVisibles(page) {
     return {epoch:performance.timeOrigin,urls:sources(document),region:region?sources(region):null,rows};
   });
 }
+// Comparar los píxeles decodificados del archivo aprobado con las imágenes
+// visibles del formulario. Una URL o un contador por sí solos no identifican
+// el archivo. Las lecturas bloqueadas por el navegador se consideran inciertas.
+async function muestrasMarketplace(page, files) {
+  return page.evaluate(async archivos=>{
+    const result=[];
+    for(const f of archivos){
+      const bytes=Uint8Array.from(atob(f.data),c=>c.charCodeAt(0));
+      const image=await createImageBitmap(new Blob([bytes],{type:f.type}));
+      try{
+        const canvas=document.createElement('canvas');canvas.width=canvas.height=32;
+        const ctx=canvas.getContext('2d',{willReadFrequently:true});
+        if(!ctx||!image.width||!image.height)return null;
+        ctx.fillStyle='#fff';ctx.fillRect(0,0,32,32);ctx.drawImage(image,0,0,32,32);
+        const rgba=ctx.getImageData(0,0,32,32).data,rgb=[];
+        for(let i=0;i<rgba.length;i+=4)rgb.push(rgba[i],rgba[i+1],rgba[i+2]);
+        result.push({ratio:image.width/image.height,rgb});
+      }finally{image.close();}
+    }
+    return result;
+  },files.map(f=>({type:f.mimeType,data:f.buffer.toString('base64')})));
+}
+
+export function coincideMuestraMarketplace(a,b){
+  if(!a||!b||!Number.isFinite(a.ratio)||!Number.isFinite(b.ratio)||a.ratio<=0||b.ratio<=0||
+    !Array.isArray(a.rgb)||!Array.isArray(b.rgb)||a.rgb.length!==3072||b.rgb.length!==3072||
+    Math.abs(Math.log(a.ratio/b.ratio))>.03)return false;
+  let total=0;const bloques=new Array(64).fill(0);
+  for(let i=0;i<a.rgb.length;i++){
+    const d=Math.abs(a.rgb[i]-b.rgb[i]);total+=d;
+    const pixel=Math.floor(i/3),x=pixel%32,y=Math.floor(pixel/32);
+    bloques[Math.floor(y/4)*8+Math.floor(x/4)]+=d;
+  }
+  return total/3072<=7&&bloques.every(d=>d/48<=18);
+}
+
+async function fotoVisualDocumento(page,expected,anteriores,visuales){
+  if(!anteriores?.epoch||!Array.isArray(visuales)||visuales.length!==expected)return {reason:'sin_evidencia'};
+  const epoch=await page.evaluate(()=>performance.timeOrigin);
+  if(epoch!==anteriores.epoch)return {reason:'documento'};
+  const gallery=await fotosVisibles(page);
+  if(gallery.epoch!==epoch||gallery.urls.length>150)return {reason:'documento'};
+  const samples=await muestrasVisiblesMarketplace(page,anteriores.urls);
+  if(!samples)return {reason:'galeria'};
+  const chosen=[];
+  for(const sample of samples){
+    const indices=visuales.flatMap((v,i)=>coincideMuestraMarketplace(v,sample)?[i]:[]);
+    if(indices.length>1)return {reason:'sin_evidencia'};
+    if(indices.length===1)chosen.push({index:indices[0],src:sample.src});
+  }
+  if(chosen.length!==expected||chosen.some((v,i)=>v.index!==i))return {reason:'galeria'};
+  return {tipo:'visual',huella:createHash('sha256').update(JSON.stringify({epoch,chosen})).digest('hex')};
+}
+
+async function muestrasVisiblesMarketplace(page, anteriores){
+  return page.evaluate(({anteriores})=>{
+    const lado=32,result=[],seen=new Set();
+    for(const img of document.querySelectorAll('img')){
+      const rect=img.getBoundingClientRect(),style=getComputedStyle(img),src=img.currentSrc||img.src;
+      if(!src||seen.has(src)||anteriores.includes(src)||!img.complete||!img.naturalWidth||
+        rect.width<24||rect.height<24||style.visibility!=='visible'||style.display==='none')continue;
+      seen.add(src);if(seen.size>150)return null;
+      try{
+        const canvas=document.createElement('canvas');canvas.width=canvas.height=lado;
+        const ctx=canvas.getContext('2d',{willReadFrequently:true});if(!ctx)continue;
+        ctx.fillStyle='#fff';ctx.fillRect(0,0,lado,lado);ctx.drawImage(img,0,0,lado,lado);
+        const rgba=ctx.getImageData(0,0,lado,lado).data,rgb=[];
+        for(let i=0;i<rgba.length;i+=4)rgb.push(rgba[i],rgba[i+1],rgba[i+2]);
+        result.push({src,ratio:img.naturalWidth/img.naturalHeight,rgb});
+      }catch{/* No aceptar imágenes cuyos píxeles no son accesibles. */}
+    }
+    return result;
+  },{anteriores:anteriores??[]});
+}
 async function fotoYDocumento(page, expected, anteriores, modo) {
   const gallery=await fotosVisibles(page);
   if(!anteriores||!gallery.epoch||anteriores.epoch!==gallery.epoch||gallery.urls.length>150)return {reason:'documento'};
@@ -471,7 +545,7 @@ function falloFirma(actual){
   const reason=actual?.reason||(actual?.huella?'galeria_cambio':'lectura_no_verificada');
   return {diagnosticoFicha:reason,detalle:etiquetaFirma(reason)};
 }
-async function firmaVerificada(page, draft, count, category, anteriores, modo) {
+async function firmaVerificada(page, draft, count, category, anteriores, modo, visuales) {
   const title=await textField(page,L.title);
   if(!title||await valueOf(title)!==draft.title)return {reason:'titulo'};
   const price=await textField(page,L.price);
@@ -482,7 +556,7 @@ async function firmaVerificada(page, draft, count, category, anteriores, modo) {
   if(!await selectCondition(page,draft.condition,{},true))return {reason:'estado'};
   const body=await page.locator('body').innerText({timeout:TIME});
   if(PHOTO_UPLOAD_ERROR.test(body)||renderedPhotoCount(body)!==count)return {reason:'contador_fotos'};
-  return fotoYDocumento(page,count,anteriores,modo);
+  return visuales ? fotoVisualDocumento(page,count,anteriores,visuales) : {reason:'sin_evidencia'};
 }
 
 async function esFormularioVacio(page) {
@@ -538,7 +612,7 @@ export async function inspectMarketplaceDraft(page, draft, count, {
     return same && revisaRuta() ? { state: 'partial' } : { state: 'blocked' };
   }
   if (!saved.ready || saved.photoCount !== count || !saved.resume.proof?.huella) return { state: 'blocked' };
-  const current = await firmaVerificada(page, draft, count, saved.resume.category, saved.resume.anteriores,saved.resume.proof.tipo).catch(() => null);
+  const current = await firmaVerificada(page, draft, count, saved.resume.category, saved.resume.anteriores,saved.resume.proof.tipo,saved.resume.visuales).catch(() => null);
   if (!coincideFirma(current,saved.resume.proof) || !revisaRuta()) return { state: 'blocked' };
   const ciudad = await ciudadVisibleDeFichaMarketplace(page);
   if (!revisaRuta()) return { state: 'blocked' };
@@ -548,7 +622,15 @@ export async function inspectMarketplaceDraft(page, draft, count, {
 async function guardarContinuidad(page, saved, draft, catInfo) {
   if (!saved.resume) return;
   saved.resume.category = normalize(catInfo.chosen || draft.category.at(-1));
-  saved.resume.proof = await firmaVerificada(page, draft, saved.photoCount, saved.resume.category, saved.resume.anteriores).catch(() => null);
+  // Facebook puede mostrar el contador antes de renderizar las miniaturas.
+  // Esperar la evidencia sin volver a cargar archivos.
+  for(let i=0;i<8;i++){
+    saved.resume.proof=await firmaVerificada(page,draft,saved.photoCount,saved.resume.category,
+      saved.resume.anteriores,'visual',saved.resume.visuales).catch(()=>null);
+    if(saved.resume.proof?.huella)return true;
+    if(i<7)await new Promise(r=>setTimeout(r,500));
+  }
+  return false;
 }
 
 // Si el campo de fotos no es un único <input type=file> accesible, se abre el selector con el botón «Añadir fotos».
@@ -571,7 +653,7 @@ async function uploadViaChooser(page, files, saved, routeStillValid, catInfo, dr
   if (!result.ready) return result;
   saved.ready = true;
   saved.photoCount = files.length;
-  await guardarContinuidad(page, saved, draft, catInfo);
+  if(saved.resume&&!await guardarContinuidad(page,saved,draft,catInfo)){saved.ready=false;return fail('No pude verificar las fotos cargadas. Revisa la ficha antes de continuar.');}
   return { ready: true, published: false, step: 'revision', files: files.length, url: page.url(), ciudad: await ciudadVisibleDeFichaMarketplace(page), ...(catInfo.chosen ? { categoria: catInfo.chosen } : {}), ...(catInfo.fuzzy ? { categoriaAjustada: catInfo.fuzzy } : {}) };
 }
 
@@ -585,6 +667,8 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
     || !Array.isArray(files) || !files.length) return failure('datos', 'Faltan datos o fotos de la ficha.');
   const identity = JSON.stringify([draft.productId, draft.title, draft.price, draft.description, draft.category, draft.condition, files.map(f => f.hash), owner ?? null, draft.photosSource ?? null, draft.categoryFallbacks ?? null]);
   let saved = memory.get(page);
+  if (owner !== undefined && (!Number.isSafeInteger(owner) || owner < 1 || !validResumeDraft(draft)))
+    return failure('datos','Falta la identidad verificable de la ficha. No cargué fotos.');
   if (resumeOnly) {
     const state = await inspectMarketplaceDraft(page, draft, files.length, { accepts, alive, owner });
     if (state.state !== 'partial') return failure('reanudar_formulario', 'La ficha parcial cambió o ya no está verificable. No abrí otra ni cargué fotos.');
@@ -661,7 +745,10 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
       saved.ready = true;
       saved.photoCount = files.length;
       await etapaMonitor('revision');
-      await guardarContinuidad(page, saved, draft, catInfo);
+      if(saved.resume&&!await guardarContinuidad(page,saved,draft,catInfo)){
+        saved.ready=false;
+        return failure('fotos','No pude verificar las fotos cargadas. Revisa la ficha antes de continuar.');
+      }
       return { ready: true, published: false, step: 'revision', files: files.length, url: page.url(), ciudad: await ciudadVisibleDeFichaMarketplace(page), ...(catInfo.chosen ? { categoria: catInfo.chosen } : {}), ...(catInfo.fuzzy ? { categoriaAjustada: catInfo.fuzzy } : {}) };
     };
     if (saved.photoAttempt) return await finish();
@@ -669,7 +756,12 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
     if (PHOTO_UPLOAD_ERROR.test(currentText) || (renderedPhotoCount(currentText) ?? 0) > 0) {
       return failure(step, 'El formulario ya tiene fotos o un error pendiente. No añadí ni reemplacé archivos.');
     }
-    if (saved.resume) saved.resume.anteriores = await fotosVisibles(page).catch(() => null);
+    if(saved.resume){
+      saved.resume.anteriores=await fotosVisibles(page).catch(()=>null);
+      saved.resume.visuales=await muestrasMarketplace(page,files).catch(()=>null);
+      if(!saved.resume.anteriores?.epoch||!Array.isArray(saved.resume.visuales)||saved.resume.visuales.some(v=>!v))
+        return failure('fotos','No pude identificar los archivos aprobados antes de cargarlos. No envié fotos.');
+    }
     const photos = page.locator('input[type=file]:visible:enabled');
     const nInputs = await photos.count();
     if (nInputs !== 1) return await uploadViaChooser(page, files, saved, routeStillValid, catInfo, draft);
@@ -1045,7 +1137,7 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
   if (saved.resume) {
     if(Number.isSafeInteger(owner)&&owner!==saved.resume.owner)return out('ficha','La ficha corresponde a otro negocio. No pulsé nada.');
     if(!saved.resume.proof?.huella)return out('ficha','No pude comprobar la identidad de las fotos originales. No pulsé Siguiente ni Publicar.',{diagnosticoFicha:saved.resume.proof?.reason||'sin_evidencia'});
-    const current=await firmaVerificada(page,saved.resume.draft,saved.photoCount,saved.resume.category,saved.resume.anteriores,saved.resume.proof.tipo).catch(()=>null);
+    const current=await firmaVerificada(page,saved.resume.draft,saved.photoCount,saved.resume.category,saved.resume.anteriores,saved.resume.proof.tipo,saved.resume.visuales).catch(()=>null);
     if(!coincideFirma(current,saved.resume.proof)||!accepts(page.url())||!alive()){
       const d=falloFirma(current);return out('ficha','La ficha o sus fotos cambiaron después de verificarlas ('+d.detalle+'). No pulsé Siguiente ni Publicar.',{diagnosticoFicha:d.diagnosticoFicha});
     }
@@ -1059,7 +1151,7 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
   if (!expectedCity || !await selectMarketplaceCity(page, expectedCity, expected.city, sigue).catch(() => false)) return failCity();
   await etapaMonitor('ubicacion');
   if(saved.resume){
-    const current=await firmaVerificada(page,saved.resume.draft,saved.photoCount,saved.resume.category,saved.resume.anteriores,saved.resume.proof.tipo).catch(()=>null);
+    const current=await firmaVerificada(page,saved.resume.draft,saved.photoCount,saved.resume.category,saved.resume.anteriores,saved.resume.proof.tipo,saved.resume.visuales).catch(()=>null);
     if(!coincideFirma(current,saved.resume.proof)||!sigue()){
       const d=falloFirma(current);return out('ficha','La ficha o sus fotos cambiaron al confirmar ubicación ('+d.detalle+'). No pulsé Siguiente ni Publicar.',{diagnosticoFicha:d.diagnosticoFicha});
     }
@@ -1167,3 +1259,4 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
 }
 
 export { MARKETPLACE };
+
