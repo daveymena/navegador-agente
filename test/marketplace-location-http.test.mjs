@@ -1,0 +1,48 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {createHmac,randomBytes} from 'node:crypto';
+import {crearVerificadorVentas} from '../ventaspro-bridge.mjs';
+import {resolverConsultaUbicacionMarketplace} from '../marketplace-location.mjs';
+
+test('HTTP del mismo handler de producción: HMAC scope/sub/replay, disponibilidad y respuesta mínima',async()=>{
+ const secret='a'.repeat(64),tenantId=17,now=1_800_000_000_000;
+ const verificarVentas=crearVerificadorVentas(secret,()=>now);
+ const token=(change={})=>{
+  const payload={aud:'navegador-ventaspro',scope:'marketplace-location',sub:tenantId,nonce:randomBytes(16).toString('hex'),exp:now+20_000,...change};
+  const body=Buffer.from(JSON.stringify(payload)).toString('base64url');
+  return body+'.'+createHmac('sha256',Buffer.from(secret,'hex')).update(body).digest('hex');
+ };
+ let reads=0,locked=false,lockCount=0;
+ const forbidden=()=>assert.fail('Sin arrancar/navegar/effects');
+ const page={on:()=>{},off:()=>{},url:()=>'https://www.facebook.com/marketplace/',isClosed:()=>false,evaluate:async()=>{reads++;return [{label:'Cali · 40 km',contexto:'Filtros',role:'button',visible:true,extra:'no debe salir'}]}};
+ const browser={ready:true,pending:0,page,start:forbidden,ensure:forbidden,observe:forbidden,act:forbidden,prepare:forbidden};
+ const estado={mode:'agent',activeTaskId:null};
+ const deps={verificarVentas,tenantId,browser,estado,estaOcupado:()=>locked,bloquear:()=>{assert.equal(locked,false);locked=true;lockCount++},desbloquear:()=>{locked=false}};
+ const server=createServer(async(req,res)=>{
+  let body='';for await(const c of req)body+=c;
+  const out=await resolverConsultaUbicacionMarketplace(JSON.parse(body),deps);
+  res.writeHead(out.status,{'Content-Type':'application/json'});res.end(JSON.stringify(out.body));
+ });
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));
+ try{
+  const post=async t=>{const r=await fetch('http://127.0.0.1:'+server.address().port+'/api/ventaspro/marketplace-location',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket:t})});return {status:r.status,body:await r.json()}};
+  const good=token();
+  assert.deepEqual(await post(good),{status:200,body:{ok:true,estado:'observada',tenantId,fuente:'filtro_marketplace_visible',ubicacion:'Cali'}});
+  assert.equal(reads,1);assert.equal(lockCount,1);
+  for(const t of [good,token({scope:'control'}),token({sub:99}),token({exp:now-1}),token({command:{accion:'ir'}}),token().replace(/.$/,'x')])assert.equal((await post(t)).status,401);
+  assert.equal(reads,1);assert.equal(lockCount,1);
+  browser.ready=false;assert.equal((await post(token())).status,409);browser.ready=true;
+  browser.pending=1;assert.equal((await post(token())).status,409);browser.pending=0;
+  estado.mode='manual';assert.equal((await post(token())).status,409);estado.mode='agent';
+  estado.activeTaskId='running';assert.equal((await post(token())).status,409);estado.activeTaskId=null;
+  locked=true;assert.equal((await post(token())).status,409);locked=false;
+  assert.equal(reads,1);assert.equal(lockCount,1);
+  page.url=()=> 'https://www.facebook.com/marketplace/item/123/';
+  assert.deepEqual(await post(token()),{status:200,body:{ok:false,estado:'no_verificada'}});assert.equal(reads,1);
+  page.url=()=> 'https://www.facebook.com/marketplace/';
+  page.evaluate=async()=>{reads++;estado.mode='manual';return [{label:'Cali · 40 km',contexto:'Filtros',role:'button',visible:true}]};
+  assert.deepEqual(await post(token()),{status:200,body:{ok:false,estado:'no_verificada'}});
+  assert.equal(locked,false);assert.equal(reads,2);
+ }finally{await new Promise(r=>server.close(r));}
+});
