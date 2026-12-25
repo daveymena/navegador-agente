@@ -13,6 +13,7 @@ import { compactMemory, memoryForPrompt, looksLikeFollowUp, resumePausedTask, re
 import { normalizeAction, ActionError } from './actions.mjs';
 import { demoFields, demoValues, demoControls, demoEvidence, validatePlan } from './planner-lab.mjs';
 
+import { resolverConsultaUbicacionMarketplace } from './marketplace-location.mjs';
 import { prepareMarketplaceDraft, inspectMarketplaceDraft, publishMarketplaceDraft, consultarReciboMarketplace, openMarketplaceForm, isMarketplaceForm, MARKETPLACE, cityKey } from './marketplace-draft.mjs';
 import { crearVerificadorVentas, ventasOrigins, VENTAS_SESSION_MS } from './ventaspro-bridge.mjs';
 import { accionDesdeComando, motivoDeRiesgo, REGLA_SIN_CONFIRMAR } from './atlas-control.mjs';
@@ -66,6 +67,16 @@ async function ventasBridge(req, res, pathname) {
     ventasSessions.set(token, now + VENTAS_SESSION_MS);
     res.setHeader('Set-Cookie', '__Host-ventas_nav=' + token + '; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=' + (VENTAS_SESSION_MS / 1000));
     return json(res, 200, { ok: true });
+  }
+  // Ubicación del filtro en la pestaña actual. Nada de startBrowser/ensure/observe/navigate.
+  if (pathname === '/api/ventaspro/marketplace-location' && !req.headers.origin) {
+    const input=await readBody(req,8192);
+    const resultado=await resolverConsultaUbicacionMarketplace(input,{
+      verificarVentas,tenantId:Number(process.env.VENTASPRO_PANEL_TENANT_ID),browser,estado:state,
+      estaOcupado:()=>ventasActionRunning,
+      bloquear:()=>{ventasActionRunning=true;},desbloquear:()=>{ventasActionRunning=false;},
+    });
+    return json(res,resultado.status,resultado.body);
   }
   // Panel nativo de VentasPro: no se comparten contraseñas, cookies ni perfiles.
   if (pathname === '/api/ventaspro/native-panel' && !req.headers.origin) {
