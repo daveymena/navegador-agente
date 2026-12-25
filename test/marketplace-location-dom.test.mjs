@@ -12,6 +12,13 @@ test('DOM Chromium: no leer detrás de modal, controles ocultos ni contenedores 
   const base='<aside aria-label="Filtros"><h2>Filtros</h2><button>Cali · 40 km</button></aside>';
   const cases=[
    [base,'Cali'],
+   ['<aside><div><h2>Ubicación</h2><button>Cali · En un radio de 35 km</button></div></aside>','Cali'],
+   ['<aside aria-label="Location"><button>Cali · Within a radius of 35 km</button></aside>','Cali'],
+   ['<aside><h2>Filtros</h2><button>Cali · En un radio de 35 km</button></aside><main><h2>Destacados de hoy</h2><button>Yumbo · 35 km</button></main>','Cali'],
+   ['<main><h2>Destacados de hoy</h2><button>Cali · En un radio de 35 km</button></main>',null],
+   ['<aside><h2>Ubicación</h2><p>Datos del artículo</p><button>Cali · En un radio de 35 km</button></aside>',null],
+   ['<aside><h2>Ubicación</h2><button>Cali · En un radio de 35 km</button></aside><div role="dialog">Editar</div>',null],
+   ['<aside><h2>Ubicación</h2><button>Cali · En un radio de 35 km</button></aside><aside><h2>Location</h2><button>Yumbo · Within 20 mi</button></aside>',null],
    ['<aside aria-label="Filtros"><h2>Filtros</h2><button style="opacity:0">Cali · 40 km</button></aside>',null],
    [base+'<div role="dialog" style="position:absolute;top:100px;left:200px;width:300px;height:50px">Confirmar cuenta</div>',null],
    [base+'<div style="position:absolute;inset:0;z-index:999;background:rgba(0,0,0,0.3)"></div>',null],

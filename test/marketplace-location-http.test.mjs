@@ -15,7 +15,7 @@ test('HTTP del mismo handler de producción: HMAC scope/sub/replay, disponibilid
  };
  let reads=0,locked=false,lockCount=0;
  const forbidden=()=>assert.fail('Sin arrancar/navegar/effects');
- const page={on:()=>{},off:()=>{},url:()=>'https://www.facebook.com/marketplace/',isClosed:()=>false,evaluate:async()=>{reads++;return [{label:'Cali · 40 km',contexto:'Filtros',role:'button',visible:true,extra:'no debe salir'}]}};
+ const page={on:()=>{},off:()=>{},url:()=>'https://www.facebook.com/marketplace/',isClosed:()=>false,evaluate:async()=>{reads++;return [{label:'Cali · En un radio de 35 km',contexto:'Ubicación',role:'button',visible:true,extra:'no debe salir'}]}};
  const browser={ready:true,pending:0,page,start:forbidden,ensure:forbidden,observe:forbidden,act:forbidden,prepare:forbidden};
  const estado={mode:'agent',activeTaskId:null};
  const deps={verificarVentas,tenantId,browser,estado,estaOcupado:()=>locked,bloquear:()=>{assert.equal(locked,false);locked=true;lockCount++},desbloquear:()=>{locked=false}};
