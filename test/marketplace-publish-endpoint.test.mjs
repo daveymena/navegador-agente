@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { startApp } from './helpers.mjs';
 
 const secret = 'b2'.repeat(32);
-const jpg = '/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=';
+const jpgs = ["/9j/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCABAAEADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAf/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFgEBAQEAAAAAAAAAAAAAAAAAAAYI/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AnQCOaRAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAf//Z","/9j/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCABAAEADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAf/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAAb/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCcAI9AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP/2Q=="];
 const sign = (scope, extras = {}) => {
   const body = Buffer.from(JSON.stringify({ aud: 'navegador-ventaspro', scope, sub: 1, exp: Date.now() + 25_000, nonce: randomBytes(16).toString('hex'), ...extras })).toString('base64url');
   return body + '.' + createHmac('sha256', Buffer.from(secret, 'hex')).update(body).digest('hex');
@@ -21,7 +21,7 @@ const form = '<!doctype html><meta charset=utf-8><title>Crear publicación</titl
   '<button type=button id=sig style="position:fixed;left:100px;top:100px;width:120px;height:40px" onclick="document.title=\'SIG\';document.getElementById(\'s1\').hidden=true;document.getElementById(\'s2\').hidden=false">Siguiente</button></div>' +
   '<div id=s2 hidden><button type=button style="position:fixed;left:100px;top:100px;width:120px;height:40px" onclick="document.title=\'Crear publicación\';document.getElementById(\'s2\').hidden=true;document.getElementById(\'s1\').hidden=false;document.getElementById(\'lateSidebar\').append(document.createElement(\'img\'));document.getElementById(\'lateSidebar\').firstChild.src=thumbs[2]">Atrás</button><button type=button onclick="setTimeout(()=>{history.pushState({},\'\',\'/marketplace/item/777\');document.body.innerHTML=\'<main><h1>Peluche endpoint</h1><p>Tu anuncio se publicó.</p></main>\'},300)">Publicar</button></div><h2>Vista previa</h2><p id=ciudadPreview>Publicado hace unos segundos en Cali</p>' +
   '<div id=lateSidebar></div>' +
-  '<script>const thumbs=' + JSON.stringify([1, 2, 3].map(testThumb)) + ';document.getElementById("f").addEventListener("change",e=>{document.getElementById("cnt").textContent="Fotos · "+e.target.files.length+"/10 Puedes añadir un máximo de 10 fotos";for(const file of thumbs.slice(0,e.target.files.length)){const image=new Image(64,64);image.src=file;document.getElementById("gallery").append(image);}})<\/script>';
+  '<script>const thumbs=' + JSON.stringify([1, 2, 3].map(testThumb)) + ';document.getElementById("f").addEventListener("change",e=>{document.getElementById("cnt").textContent="Fotos · "+e.target.files.length+"/10 Puedes añadir un máximo de 10 fotos";for(const file of e.target.files){const image=new Image(64,64);image.src=URL.createObjectURL(file);document.getElementById("gallery").append(image);}})<\/script>';
 
 test('endpoint de publicación: firma obligatoria, control manual del dueño, bloqueo a Atlas y un solo intento por aprobación', async () => {
   const mock = http.createServer((req, res) => { res.setHeader('content-type', 'text/html; charset=utf-8'); res.end(form); });
@@ -44,7 +44,7 @@ test('endpoint de publicación: firma obligatoria, control manual del dueño, bl
 
     // Ficha preparada por el endpoint de borrador (abre el formulario simulado, llena, sube fotos).
     const body = { draft: { productId: 429, title: 'Peluche endpoint', price: 89000, category: ['Juguetes y juegos'], categoryFallbacks: [], condition: 'Nuevo', description: 'Ficha ficticia.', photosSource: '3'.repeat(64) },
-      images: [1, 2].map(n => ({ name: 'foto-' + n + '.jpg', mimeType: 'image/jpeg', data: jpg })) };
+      images: [1, 2].map(n => ({ name: 'foto-' + n + '.jpg', mimeType: 'image/jpeg', data: jpgs[n-1] })) };
     const digest = createHash('sha256').update(JSON.stringify(body)).digest('hex');
     const prep = await fetch(app.baseUrl + '/api/ventaspro/marketplace-draft', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + sign('marketplace-draft', { digest }) }, body: JSON.stringify(body) });
     const prepared = await prep.json();
@@ -89,3 +89,4 @@ test('endpoint de publicación: firma obligatoria, control manual del dueño, bl
     // El registro sobrevive al reinicio: queda en el volumen de datos.
   } finally { await app.stop?.(); mock.close(); }
 });
+
