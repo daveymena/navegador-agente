@@ -90,3 +90,41 @@ test('endpoint de publicación: firma obligatoria, control manual del dueño, bl
   } finally { await app.stop?.(); mock.close(); }
 });
 
+
+test('preparacion aislada #21: respuesta perdida, consulta firmada y no repetición', {timeout:60000}, async()=>{
+ let aperturas=0;
+ const mock=http.createServer((req,res)=>{aperturas++;setTimeout(()=>{res.setHeader('content-type','text/html; charset=utf-8');res.end(form);},500);});
+ await new Promise(r=>mock.listen(0,'127.0.0.1',r));
+ const target='http://127.0.0.1:'+mock.address().port+'/marketplace/create/item/';
+ const app=await startApp({env:{APP_PASSWORD:'ClaveFicticia123',PUBLIC_ACCESS:'0',ALLOW_PRIVATE_NETWORK:'0',VENTASPRO_EMBED:'1',
+   VENTASPRO_BRIDGE_SECRET:secret,VENTASPRO_NATIVE_PANEL:'1',VENTASPRO_PANEL_TENANT_ID:'1',VENTASPRO_MARKETPLACE_TEST_URL:target,NODE_ENV:'test'}});
+ const identidad={jobId:'11111111-1111-4111-8111-111111111111',leaseOwner:'worker-1',intentoId:21,productoId:397};
+ const body={draft:{productId:397,title:'Corrector de Hombros x2',price:89900,category:['Juguetes y juegos'],categoryFallbacks:[],condition:'Nuevo',description:'Ficha ficticia.',photosSource:'3'.repeat(64)},images:jpgs.map((data,i)=>({name:'foto-'+(i+1)+'.jpg',mimeType:'image/jpeg',data})),newPreviewTab:true,monitor:identidad};
+ const digest=createHash('sha256').update(JSON.stringify(body)).digest('hex'),command={...identidad,digest};
+ const post=(path,body,headers={})=>fetch(app.baseUrl+path,{method:'POST',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)});
+ const estado=(cmd=command,sub=1)=>post('/api/ventaspro/marketplace-draft-status',{ticket:sign('marketplace-draft-status',{command:cmd,sub})});
+ const preparar=()=>post('/api/ventaspro/marketplace-draft-new-preview',body,{Authorization:'Bearer '+sign('marketplace-draft',{digest})});
+ try{
+  assert.equal((await (await estado()).json()).result.estado,'desconocida');
+  assert.equal((await estado(command,2)).status,401);
+  // Proxy descartó la primera respuesta exitosa; no se reenvía el cuerpo.
+  const perdida=preparar();let inicio;
+  for(let i=0;i<30;i++){inicio=(await (await estado()).json()).result;if(inicio.estado==='en_curso')break;await new Promise(r=>setTimeout(r,50));}
+  assert.equal(inicio.estado,'en_curso');
+  assert.equal((await preparar()).status,409);
+  await perdida.then(async r=>{assert.equal(r.status,200); /* el caller pierde la respuesta */ await r.body.cancel();});
+  const recuperada=(await (await estado()).json()).result;
+  assert.equal(recuperada.estado,'preparada',JSON.stringify(recuperada));
+  assert.match(recuperada.tabId,/^tab-[1-9][0-9]*$/);assert.equal(recuperada.intentoId,21);assert.equal(recuperada.digest,digest);
+  assert.equal((await preparar()).status,409);
+  for(const cmd of [{...command,digest:'b'.repeat(64)},{...command,leaseOwner:'otro'},{...command,intentoId:22},{...command,productoId:398}])assert.equal((await (await estado(cmd)).json()).result.estado,'desconocida');
+  const cmd={productId:397,title:'Corrector de Hombros x2',price:89900,city:'Cali',tabId:recuperada.tabId,aprobacion:'22222222-2222-4222-8222-222222222222'};
+  for(const monitor of [undefined,{...identidad,jobId:cmd.aprobacion}]){
+    const rechazo=await post('/api/ventaspro/marketplace-publish-tab',{ticket:sign('marketplace-publish',{command:{...cmd,...(monitor?{monitor}:{})}})});
+    const out=await rechazo.json();assert.equal(out.result.published,false);assert.equal(out.result.step,'formulario_nuevo');
+  }
+  const panel=await post('/api/ventaspro/native-panel',{ticket:sign('native-panel',{command:{accion:'estado'}})});
+  assert.equal((await panel.json()).titulo,'Crear publicación');
+  assert.equal(aperturas,1);
+ }finally{await app.stop?.();mock.close();}
+});
