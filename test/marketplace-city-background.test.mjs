@@ -44,3 +44,47 @@ test('CDP: lectura en pestaña propia de fondo, misma sesión y cierra exclusiva
   assert.equal(context.pages().length,1);
  }finally{await chrome.close();}
 });
+
+test('CDP: primer acceso frío, iframe tardío y filtro hidratado a 2,4s, sin reabrir ni robar foco', {skip:!process.env.PLAYWRIGHT_EXECUTABLE_PATH},async()=>{
+ const chrome=await chromium.launch({executablePath:process.env.PLAYWRIGHT_EXECUTABLE_PATH,args:['--no-sandbox']});
+ const context=await chrome.newContext(),browser=new BrowserController({config:{allowExternal:true}});
+ browser.context=context;
+ const urls=[];
+ let mode='cold';
+ await context.route('**/*',async r=>{
+  const url=r.request().url();urls.push(url);
+  const fulfill=(body)=>r.fulfill({contentType:'text/html; charset=utf-8',body});
+  if(url==='https://www.facebook.com/marketplace/'){
+   if(mode==='login')return fulfill('<form><input type=password><button>Iniciar sesión</button></form><script>history.replaceState({},"","/login")</script>');
+   if(mode==='modal')return fulfill('<div role=dialog aria-modal=true><button>Bloqueo de seguridad</button></div>');
+   return fulfill('<title>Marketplace</title><main id="app"></main><script>setTimeout(()=>{let f=document.createElement("iframe");f.src="/marketplace/delayed-frame";document.body.append(f)},600);setTimeout(()=>{document.getElementById("app").innerHTML="<section aria-label=Filtros><div>Ubicación</div><button>Cali · 40 km</button></section>"},2400)</script>');
+  }
+  if(url==='https://www.facebook.com/marketplace/delayed-frame')return fulfill('<p>Frame benigno</p>');
+  if(url==='https://www.facebook.com/login')return fulfill('<form><input type=password><button>Iniciar sesión</button></form>');
+  if(url==='https://www.tiktok.com/login')return fulfill('<input id=keep value=original>');
+  return r.abort();
+ });
+ try{
+  const active=await context.newPage();browser.registerPage(active);
+  context.on('page',p=>browser.registerPage(p,{activate:!browser.marketplaceLocationOpening}));
+  await active.goto('https://www.tiktok.com/login');
+  const id=browser.activeId,focus=await active.evaluate(()=>document.hasFocus());
+  const r=await leerUbicacionMarketplaceSinArrancar(browser,{conDiagnostico:true,permitirLecturaIndependiente:true});
+  assert.equal(r.ubicacion,'Cali',JSON.stringify(r));
+  assert.equal(urls.filter(x=>x==='https://www.facebook.com/marketplace/').length,1);
+  assert.equal(urls.filter(x=>x==='https://www.facebook.com/marketplace/delayed-frame').length,1);
+  assert.equal(context.pages().length,1);assert.equal(browser.activeId,id);
+  assert.equal(await active.evaluate(()=>document.hasFocus()),focus);
+  assert.equal(await active.locator('#keep').inputValue(),'original');
+  mode='login';
+  const login=await leerUbicacionMarketplaceSinArrancar(browser,{conDiagnostico:true,permitirLecturaIndependiente:true});
+  assert.equal(login.ubicacion,null);assert.ok(['ruta_no_apta','navegacion_o_control_cambio'].includes(login.diagnostico.razon),JSON.stringify(login));
+  assert.equal(urls.filter(x=>x==='https://www.facebook.com/login').length,0);
+  assert.equal(context.pages().length,1);assert.equal(browser.activeId,id);
+  mode='modal';
+  const modal=await leerUbicacionMarketplaceSinArrancar(browser,{conDiagnostico:true,permitirLecturaIndependiente:true});
+  assert.equal(modal.ubicacion,null);assert.equal(modal.diagnostico.razon,'modal_visible');
+  assert.equal(urls.filter(x=>x==='https://www.facebook.com/marketplace/').length,3);
+  assert.equal(context.pages().length,1);assert.equal(browser.activeId,id);
+ }finally{await chrome.close();}
+});
