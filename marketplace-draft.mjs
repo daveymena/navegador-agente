@@ -414,7 +414,7 @@ async function fotosVisibles(page) {
     };
     const labels = [...document.querySelectorAll('button,[role="button"]')].filter(visible);
     const label = el => (el.getAttribute('aria-label')||el.innerText||'').trim();
-    const add = labels.filter(el=>/^(?:añadir fotos|agregar fotos|add photos)(?:\b|$)/i.test(label(el)));
+    const add = labels.filter(el=>/^(?:añadir fotos|agregar fotos|add photos)(?:\b|$)|^(?:(?:añadir|añade|agregar|agrega)\s+(?:(?:una?|más)\s+)?fotos?|add\s+(?:(?:a|more)\s+)?photos?)\s*[.:]?$/i.test(label(el)));
     const files = [...document.querySelectorAll('input[type="file"]')].filter(el=>!el.disabled);
     const isCounter = value => /^(?:se han )?adjuntado\s+\d+\s+fotos?\b|^\d+\s+photos? (?:attached|added)\b|^(?:fotos|photos)\s*[·•:]?\s*\d+\s*\/\s*10\b|^\d+\s*\/\s*10$/i.test(value.trim());
     const leafCounters=[...document.querySelectorAll('div,span,p,label,small')].filter(el=>(el.textContent||'').length<=160&&isCounter(el.textContent||'')&&visible(el)&&isCounter(el.innerText||'')&&
@@ -555,7 +555,7 @@ async function guardarContinuidad(page, saved, draft, catInfo) {
 async function uploadViaChooser(page, files, saved, routeStillValid, catInfo, draft) {
   const step = 'fotos';
   const fail = reason => failure(step, reason);
-  const button = await unique(page.getByRole('button', { name: /^(añadir fotos|agregar fotos|add photos)/i }));
+  const button = await unique(page.getByRole('button', { name: /^(?:añadir fotos|agregar fotos|add photos)(?:\b|$)|^(?:(?:añadir|añade|agregar|agrega)\s+(?:(?:una?|más)\s+)?fotos?|add\s+(?:(?:a|more)\s+)?photos?)\s*[.:]?$/i }));
   if (!button) return fail('No encontré el botón «Añadir fotos» ni un único campo de fotos.');
   saved.photoAttempt = true;
   const [fc] = await Promise.all([
@@ -1035,6 +1035,7 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
     return out('ficha', 'La ficha preparada en esta pestaña no coincide con la aprobada (o no está lista). No pulsé nada.');
   }
   if (!accepts(page.url()) || !alive()) return out('formulario', 'La página cambió o se pausó el control. No pulsé nada.');
+  await etapaMonitor('revision');
   // Si el campo de título es visible debe seguir siendo el aprobado (en un paso posterior ya no se muestra).
   const titleNow = await textField(page, L.title);
   if (titleNow && await valueOf(titleNow) !== expected.title) return out('ficha', 'El título del formulario ya no es el aprobado. No pulsé nada.',{diagnosticoFicha:'titulo'});
