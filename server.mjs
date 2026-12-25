@@ -1709,7 +1709,7 @@ const server = http.createServer(async (req, res) => {
       const browserState = browser.healthState();
       const ok = browserState.status !== 'error';
       return json(res, ok ? 200 : 503, {
-        ok, version: VERSION, browserReady: Boolean(browser.ready), browser: browserState.status, marketplaceIsolatedTab: true, marketplaceReviewReceipt: true,
+        ok, version: VERSION, browserReady: Boolean(browser.ready), browser: browserState.status, marketplaceIsolatedTab: true, marketplaceReviewReceipt: true, marketplaceVisualProof: 1,
         busy: Boolean(ventasActionRunning || state.activeTaskId),
         ...(browserState.error ? { browserError: browserState.error } : {})
       });
