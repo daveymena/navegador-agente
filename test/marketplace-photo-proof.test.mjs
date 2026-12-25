@@ -5,9 +5,9 @@ import {prepareMarketplaceDraft,inspectMarketplaceDraft,publishMarketplaceDraft}
 const draft={productId:422,title:'Gimnasio Piano para Bebes 6951',price:80000,description:'Ficha reproducida, no real.',category:['Bebés y niños'],condition:'Nuevo',photosSource:'a'.repeat(64)};
 const owner=25,accepts=u=>u==='about:blank';
 const params={owner,accepts};
-const svg=c=>'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="'+c+'"/></svg>';
-const file=c=>({name:'foto-'+c+'.svg',mimeType:'image/svg+xml',buffer:Buffer.from(svg(c)),hash:c});
-const imgSrc=c=>'data:image/svg+xml,'+encodeURIComponent(svg(c));
+const pngs={"red":"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAlklEQVRoge2SwQkAMBCD3H9pO0QfchBwACNBOA25gRtAXtFdiLuQG7gB5BXdhbgLuYEbQF7RXYi7kBu4AeQV3YW4C7mBG0Be0V2Iu5AbuAHkFd2FuAu5gRtAXtFdiLuQG7gB5BXdhbgLuYEbQF7RXYi7kBu4AeQV3YW4C7mBG0Be0V2Iu5AbuAHkFd2FuAu5gRtAXvGHB6nc8OJ57m0sAAAAAElFTkSuQmCC","green":"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAlklEQVRoge2SwQkAMBCDHN3RO0QfchBwACMBuQ25gRtAXtFdiLuQG7gB5BXdhbgLuYEbQF7RXYi7kBu4AeQV3YW4C7mBG0Be0V2Iu5AbuAHkFd2FuAu5gRtAXtFdiLuQG7gB5BXdhbgLuYEbQF7RXYi7kBu4AeQV3YW4C7mBG0Be0V2Iu5AbuAHkFd2FuAu5gRtAXvGDB3/lAHm3EUhOAAAAAElFTkSuQmCC","blue":"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAlklEQVRoge2SwQkAMBCD3H9pu0M/chBwACMBPA65gRtAXtFdiLuQG7gB5BXdhbgLuYEbQF7RXYi7kBu4AeQV3YW4C7mBG0Be0V2Iu5AbuAHkFd2FuAu5gRtAXtFdiLuQG7gB5BXdhbgLuYEbQF7RXYi7kBu4AeQV3YW4C7mBG0Be0V2Iu5AbuAHkFd2FuAu5gRtAXvGfB8f88OLUsm3FAAAAAElFTkSuQmCC"};
+const file=c=>({name:"foto-"+c+".png",mimeType:"image/png",buffer:Buffer.from(pngs[c],"base64"),hash:c});
+const imgSrc=c=>"data:image/png;base64,"+pngs[c];
 const html=(remove=true)=>`<!doctype html><meta charset=utf-8><body>
  <section id=photos><div id=count>Fotos · 0/10</div><button type=button id=add onclick=f.click()>Añadir fotos</button>
  <input id=f type=file multiple hidden><div id=gallery></div></section>
@@ -114,3 +114,4 @@ test('Marketplace: Añade una foto y selector fuera de la galería; carga tardí
  assert.deepEqual(await obs(page),[1,0,0]);
  }finally{await browser.close();}
 });
+
