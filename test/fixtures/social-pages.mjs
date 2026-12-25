@@ -19,13 +19,14 @@ export function paginaInstagram(mode = 'ok') {
     'document.getElementById("file").addEventListener("change",e=>{window.files=e.target.files.length;document.getElementById("cnt").textContent="Fotos · "+e.target.files.length;document.getElementById("pick").hidden=true;document.getElementById("crop").hidden=false});' +
     'function publicar(){window.caption=document.getElementById("cap").value;setTimeout(()=>{const mode=window.mode;' +
     ' if(mode==="ok"){history.pushState({},"","/p/AbC123xyz/");document.body.insertAdjacentHTML("beforeend","<p>Se compartió tu publicación.</p>");}' +
+    ' else if(mode==="toast"){document.body.insertAdjacentHTML("beforeend","<p>Se publicó tu video.</p>");}' +
     ' else if(mode==="review"){document.body.insertAdjacentHTML("beforeend","<p>Tu publicación está en revisión.</p>");}' +
     ' else if(mode==="error"){document.body.insertAdjacentHTML("beforeend","<p>No se pudo compartir tu publicación.</p>");}' +
     ' },300)}<\/script></body></html>';
 }
 
 export function paginaTikTok(mode = 'ok') {
-  return '<!doctype html><html data-red="tiktok" data-sesion="ok"><meta charset="utf-8"><title>Subir</title><body>' +
+  return '<!doctype html><html data-red="tiktok" data-sesion="ok"><meta charset="utf-8"><title>Subir</title><body><nav><a href="/@tienda" aria-label="Perfil">Perfil</a></nav>' +
     '<button type="button" id="tabVideo" aria-pressed="true" onclick="modo(\'video\')">Video</button>' +
     '<button type="button" id="tabFoto" aria-pressed="false" onclick="modo(\'fotos\')">Fotos</button>' +
     '<div id="videoBox"><button type="button" onclick="document.getElementById(\'vid\').click()">Seleccionar video</button>' +
@@ -36,9 +37,11 @@ export function paginaTikTok(mode = 'ok') {
     '<div role="radiogroup" aria-label="Quién puede ver este video">' +
     '<label><input type="radio" name="vis" value="public" checked onclick="window.privacy=\'public\'"> Público</label>' +
     '<label><input type="radio" name="vis" value="private" onclick="window.privacy=\'private\'"> Solo yo</label></div>' +
+    '<label><input type="checkbox" id="disclosure">Disclose post content</label><div id="commercial" hidden><label><input type="radio" name="brand" id="own">Your brand</label><label><input type="radio" name="brand" id="other">Branded content</label></div>' +
     '<button type="button" id="post" onclick="' + reserva + 'window.posts++;publicar()">Publicar</button></div>' +
     '<p id="cnt"></p><input type="password" id="trap-pass" hidden><script>' + contadores + 'window.mode=' + JSON.stringify(mode) + ';' +
     'function modo(m){document.getElementById("videoBox").hidden=m!=="video";document.getElementById("photoBox").hidden=m!=="fotos";document.getElementById("tabVideo").setAttribute("aria-pressed",String(m==="video"));document.getElementById("tabFoto").setAttribute("aria-pressed",String(m==="fotos"))}' +
+    'document.getElementById("disclosure").addEventListener("change",e=>document.getElementById("commercial").hidden=!e.target.checked);' +
     'function listo(n){window.files=n;document.getElementById("cnt").textContent="Archivos · "+n;document.getElementById("editor").hidden=false}' +
     'document.getElementById("vid").addEventListener("change",e=>listo(e.target.files.length));' +
     'document.getElementById("imgs").addEventListener("change",e=>listo(e.target.files.length));' +

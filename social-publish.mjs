@@ -188,7 +188,10 @@ export function validarPedidoSocial(cmd, { allowHttpOrigin = null } = {}) {
   if (typeof cmd.huella !== 'string' || !/^[0-9a-f]{64}$/.test(cmd.huella)) return mal('La huella no es válida.');
   const esperada = huellaSocial({ aprobacion: cmd.aprobacion, caption: cmd.caption, network: cmd.network, productId: cmd.productId });
   if (!hexIgual(esperada, cmd.huella)) return mal('La huella no coincide con el producto, la red y el texto.');
+  if(cmd.network==='tiktok'&&cmd.disclosure!=='own_brand')return mal('Falta aprobación explícita de divulgación comercial propia de TikTok.');
+  if(cmd.network==='tiktok'&&(!usuarioTikTok(cmd.destination)||cmd.chat))return mal('Confirma la cuenta exacta de TikTok antes de publicar.');
   for (const campo of ['destination', 'chat']) {
+    if(cmd.network==='tiktok')continue;
     if (cmd[campo] == null || cmd[campo] === '') continue;
     if (!interpretarDestino(cmd[campo])) return mal('El destino de Telegram no es válido.');
   }
@@ -196,6 +199,7 @@ export function validarPedidoSocial(cmd, { allowHttpOrigin = null } = {}) {
     productId: cmd.productId, network: cmd.network, caption: cmd.caption, price: cmd.price, currency: cmd.currency,
     link: cmd.link, media, privacy: cmd.privacy, aprobacion: cmd.aprobacion, huella: cmd.huella,
   };
+  if(cmd.network==='tiktok')command.disclosure=cmd.disclosure;
   if (typeof cmd.destination === 'string' && cmd.destination) command.destination = cmd.destination;
   if (typeof cmd.chat === 'string' && cmd.chat) command.chat = cmd.chat;
   return { ok: true, command };
@@ -206,6 +210,67 @@ function partir(href) {
     const u = new URL(href);
     return { host: u.hostname, path: u.pathname };
   } catch { return { host: '', path: '' }; }
+}
+
+export function paginaDeRed(network,href,fixtureOrigin=null) {
+ try{
+  const u=new URL(href);
+  if(u.username||u.password)return false;
+  if(fixtureOrigin&&u.origin===fixtureOrigin)return true;
+  return u.protocol==='https:'&&!u.port&&!!HOST[network]?.test(u.hostname);
+ }catch{return false;}
+}
+export function usuarioTikTok(value) {
+ const x=typeof value==='string'?value.trim().replace(/^@/,'').toLowerCase():'';
+ return /^[a-z0-9_](?:[a-z0-9_.]{0,22}[a-z0-9_])?$/.test(x)?x:null;
+}
+/** Solo el enlace visible de perfil PROPIO de la navegación de TikTok.
+ * Nunca nombres de recomendaciones, perfiles de terceros, texto global ni cookies. */
+export async function cuentaTikTokDePagina(page,{fixtureOrigin=null}={}) {
+ const vacio={acceso:'sin_confirmar',username:null,fotos:false};
+ if(!page||!paginaDeRed('tiktok',page.url(),fixtureOrigin))return vacio;
+ const href=page.url(),fixture=fixtureOrigin&&new URL(href).origin===fixtureOrigin;
+ const marca=fixture?await leerMarca(page):null;
+ const cookieNames=await nombresDeCookie(page.context?.(),'tiktok');
+ let pista=fixture?pistaDeMarca(marca,'tiktok'):await pistaDeContenido(page,'tiktok');
+ if(!fixture){
+   const reto=await page.evaluate(()=>[...document.querySelectorAll('iframe[src*="captcha" i],iframe[src*="verify" i],[role=dialog]')].some(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&getComputedStyle(e).visibility==='visible'&&(e.tagName==='IFRAME'||/verify (?:that|to continue)|verifica que eres humano|captcha|security verification|verificaci[oó]n de seguridad/i.test((e.innerText||'').slice(0,500)));})).catch(()=>false);
+   if(reto)pista='challenge';
+ }
+ const acceso=clasificarAcceso('tiktok',{href,cookieNames,pista});
+ if(acceso!=='sesion_detectada')return {...vacio,acceso};
+ const handles=await page.evaluate(()=>{
+  const visible=n=>{const r=n.getBoundingClientRect();return r.width>0&&r.height>0&&r.left<innerWidth&&r.top<innerHeight&&r.right>0&&r.bottom>0&&getComputedStyle(n).visibility==='visible'&&!n.closest('[hidden],[aria-hidden=true],[inert]');};
+  const out=[];
+  for(const a of document.querySelectorAll('a[href]')){
+   if(!visible(a))continue;
+   const tag=String(a.getAttribute('data-e2e')||'');
+   const label=(a.getAttribute('aria-label')||a.innerText||'').trim().replace(/\s+/g,' ');
+   const propio=/^(?:mi perfil|my profile|perfil|profile|ver perfil|view profile)(?:\s+@[a-z0-9_.]+)?$/i.test(label)||/^(?:profile-icon|nav-profile|profile-link)$/i.test(tag);
+   if(!propio||(!a.closest('header,nav,[role=navigation]')&&!/^(?:profile-icon|nav-profile|profile-link)$/i.test(tag)))continue;
+   try{const u=new URL(a.href);const m=/^\/@([a-z0-9_.]{1,24})\/?$/i.exec(u.pathname);if(u.origin===location.origin&&m&&!u.search)out.push(m[1]);}catch{}
+  }
+  return out;
+ }).catch(()=>[]);
+ const names=[...new Set(handles.map(usuarioTikTok).filter(Boolean))];
+ if(names.length!==1||page.url()!==href)return vacio;
+ const upload=fixture||/^\/tiktokstudio\/upload(?:\/|$)/i.test(partir(href).path);
+ const tabFotos=await page.getByRole('button',{name:/^(fotos|photos|photo)$/i}).filter({visible:true}).count().catch(()=>0);
+ const selectorFotos=await page.getByRole('button',{name:/^(seleccionar fotos|select photos|upload photos|subir fotos)$/i}).filter({visible:true}).count().catch(()=>0);
+ const fotos=upload&&tabFotos<=1&&selectorFotos<=1&&(tabFotos===1||selectorFotos===1);
+ return {acceso:'sesion_detectada',username:names[0],fotos};
+}
+export async function cuentaTikTokNavegador(browser,fixtureOrigin=null){
+ try{
+  if(!browser?.ready||!browser.context)return {acceso:'sin_confirmar',username:null,fotos:false};
+  const pages=(browser.context.pages?.()||[browser.page]).filter(p=>p&&!p.isClosed?.()&&paginaDeRed('tiktok',p.url(),fixtureOrigin)&&(fixtureOrigin?(/^\/(?:login\/tiktok|tiktok|@)/.test(partir(p.url()).path)):true));
+  const active=browser.page,results=[];
+  for(const p of pages.slice(0,20))results.push({p,...await cuentaTikTokDePagina(p,{fixtureOrigin})});
+  const a=results.find(x=>x.p===active);if(a&&['inicio_requerido','verificacion_pendiente'].includes(a.acceso))return {acceso:a.acceso,username:null,fotos:false};
+  const cuentas=[...new Set(results.map(x=>x.username).filter(Boolean))];if(cuentas.length===1)return {acceso:'sesion_detectada',username:cuentas[0],fotos:results.some(x=>x.username===cuentas[0]&&x.fotos)};
+  if(cuentas.length>1)return {acceso:'sin_confirmar',username:null,fotos:false};
+  const solo=results.length===1?results[0]:null;return {acceso:solo?.acceso||'sin_confirmar',username:null,fotos:false};
+ }catch{return {acceso:'sin_confirmar',username:null,fotos:false};}
 }
 
 export function clasificarAcceso(network, { href = '', cookieNames = [], pista = null } = {}) {
@@ -486,7 +551,12 @@ async function cuerpo(page) {
   return page.locator('body').innerText().catch(() => '');
 }
 
-async function subirArchivos(page, files, nombre) {
+async function subirArchivos(page, files, nombre, tipoAceptado=null) {
+  const acepta=async el=>{
+    if(!tipoAceptado)return true;
+    const accept=String(await el.getAttribute('accept')||'').toLowerCase().split(',').map(x=>x.trim());
+    return accept.some(x=>tipoAceptado==='image'?x.startsWith('image/')||/^\.(jpe?g|png|webp|heic)$/.test(x):x.startsWith('video/')||/^\.(mp4|mov|webm)$/.test(x));
+  };
   const boton = await botonUnico(page, nombre);
   const payload = files.map(f => ({ name: f.name, mimeType: f.mimeType, buffer: f.buffer }));
   if (boton.count === 1 && boton.enabled) {
@@ -495,6 +565,7 @@ async function subirArchivos(page, files, nombre) {
         page.waitForEvent('filechooser', { timeout: 5000 }),
         boton.loc.click({ timeout: 4000 }),
       ]);
+      if(!await acepta(fc.element()))return {ok:false,reason:'El selector no confirma el formato solicitado. No subí nada.'};
       if (!fc.isMultiple() && files.length > 1) return { ok: false, reason: 'El selector no acepta varios archivos juntos. No publiqué.' };
       await fc.setFiles(payload);
       return { ok: true };
@@ -504,6 +575,7 @@ async function subirArchivos(page, files, nombre) {
   const inputs = page.locator('input[type=file]');
   if (await inputs.count() !== 1) return { ok: false, reason: 'No encontré un único selector de archivos. No publiqué.' };
   const input = inputs.first();
+  if(!await acepta(input))return {ok:false,reason:'El selector no confirma el formato solicitado. No subí nada.'};
   if ((await input.getAttribute('multiple')) === null && files.length > 1) return { ok: false, reason: 'El selector no acepta varios archivos juntos. No publiqué.' };
   try { await input.setInputFiles(payload, { timeout: 5000 }); }
   catch { return { ok: false, reason: 'No pude entregar los archivos al formulario. No publiqué.' }; }
@@ -557,19 +629,40 @@ async function prepararInstagram(page, caption, files, alive) {
   return { ok: false, result: fallo('texto', 'No encontré el campo del pie de foto. No pulsé compartir.') };
 }
 
-async function fijarPrivacidad(page, privacy) {
+async function fijarPrivacidad(page, privacy,soloLeer=false) {
   const name = privacy === 'private' ? /^(solo yo|only me)\b/i : /^(p[uú]blico|everyone|public)\b/i;
   for (const role of ['radio', 'button', 'option']) {
     const loc = page.getByRole(role, { name }).filter({ visible: true });
     if (await loc.count() !== 1) continue;
     const el = loc.first();
     const marcado = () => el.evaluate(n => n.checked === true || n.getAttribute('aria-checked') === 'true' || n.getAttribute('aria-pressed') === 'true');
-    if (!await marcado()) await el.click({ timeout: 3000 });
+    if (!await marcado()&&!soloLeer) await el.click({ timeout: 3000 });
     if (await marcado()) return true;
   }
   return false;
 }
 
+// TikTok requires promotional content disclosure even for your own business.
+// Only exact native controls. Never authorize ads or third-party partnerships.
+async function verificarDivulgacionTikTok(page, command, alive, soloLeer=false) {
+  if(command.disclosure!=='own_brand'||!alive())return false;
+  const unico=async(roles,name)=>{
+    const items=[];for(const role of roles){const loc=page.getByRole(role,{name}).filter({visible:true});for(let i=0;i<await loc.count();i++)items.push(loc.nth(i));}
+    return items.length===1?items[0]:null;
+  };
+  const marcado=async(el)=>!!el&&await el.evaluate(n=>n.checked===true||n.getAttribute('aria-checked')==='true'||n.getAttribute('aria-pressed')==='true');
+  const control=()=>unico(['checkbox','switch'],/^(disclose post content|disclose commercial content|divulgar contenido comercial|aviso sobre el contenido|aviso sobre contenido comercial)$/i);
+  let divulgar=await control();
+  if(!divulgar&&!soloLeer){const mas=await botonUnico(page,/^(show more|mostrar m[aá]s)$/i);if(mas.count===1&&mas.enabled&&alive()){await mas.loc.click({timeout:3000});divulgar=await control();}}
+  if(!divulgar)return false;
+  if(!await marcado(divulgar)&&!soloLeer&&alive())await divulgar.click({timeout:3000});
+  if(!await marcado(divulgar))return false;
+  const propia=await unico(['radio','checkbox'],/^(your brand|own brand|tu marca|marca propia)$/i);
+  const tercero=await unico(['radio','checkbox'],/^(branded content|contenido de marca)$/i);
+  if(!propia||!tercero||await marcado(tercero))return false;
+  if(!await marcado(propia)&&!soloLeer&&alive())await propia.click({timeout:3000});
+  return alive()&&await marcado(divulgar)&&await marcado(propia)&&!await marcado(tercero);
+}
 async function prepararTikTok(page, command, files, modo, alive) {
   if (!alive()) return { ok: false, result: fallo('pausa', 'Se pausó el control. No pulsé publicar.') };
   const tabName = modo === 'video' ? /^(video)$/i : /^(fotos|photos|photo)$/i;
@@ -578,12 +671,17 @@ async function prepararTikTok(page, command, files, modo, alive) {
     await tab.loc.click({ timeout: 3000 });
     await espera(300);
   }
-  const subida = await subirArchivos(page, files, modo === 'video' ? ELEGIR.tiktokVideo : ELEGIR.tiktokFotos);
+  if(modo==='fotos'){
+    const foto=await botonUnico(page,ELEGIR.tiktokFotos);
+    if(foto.count!==1||!foto.enabled)return {ok:false,result:fallo('medios','TikTok Studio no mostró un selector explícito de fotos. Usa un video del catálogo. No subí nada.')};
+  }
+  const subida = await subirArchivos(page, files, modo === 'video' ? ELEGIR.tiktokVideo : ELEGIR.tiktokFotos,modo==='video'?'video':'image');
   if (!subida.ok) return { ok: false, result: fallo('archivos', subida.reason) };
   if (!await confirmarCarga(page, alive)) return { ok: false, result: fallo('archivos', 'No vi el archivo en TikTok. No pulsé publicar.') };
   const pie = await textbox(page, /descripci|caption|a[nñ]ade una|add a caption/i);
   if (!pie || !await escribir(pie, command.caption)) return { ok: false, result: fallo('texto', 'No pude dejar el texto exacto. No pulsé publicar.') };
   if (!await fijarPrivacidad(page, command.privacy)) return { ok: false, result: fallo('privacidad', 'No pude dejar la visibilidad pedida. No pulsé publicar.') };
+  if(!await verificarDivulgacionTikTok(page,command,alive))return {ok:false,result:fallo('divulgacion_comercial','TikTok Studio no confirmó la divulgación de marca propia. Revisa el ajuste nativo. No publiqué.')};
   return { ok: true };
 }
 
@@ -670,7 +768,11 @@ async function observar(page, command, ctx) {
     let href = '';
     try { href = page.url(); } catch { /* la pestaña pudo cerrarse */ }
     const after = await cuerpo(page);
-    const id = rastro(command.network, href);
+    let id = rastro(command.network, href);
+    if(command.network==='tiktok'){
+      const exacto=/^\/@([^/]+)\/(?:video|photo)\/(\d+)\/?$/i.exec(partir(href).path);
+      if(!paginaDeRed('tiktok',href,ctx.fixtureOrigin)||href===hrefAntes||!exacto||usuarioTikTok(exacto[1])!==usuarioTikTok(command.destination))id=null;
+    }
     const ok = fraseNueva(OK_TEXTO[command.network], baseline, after);
     const revision = fraseNueva(REVISION, baseline, after);
     const falloTxt = fraseNueva(FALLO, baseline, after);
@@ -680,14 +782,18 @@ async function observar(page, command, ctx) {
       const ahora = await mensajesCon(page, aguja);
       telegramOk = ahora > msgsAntes;
     }
-    if (ok || id || telegramOk) {
+    if(command.network==='tiktok'&&revision&&paginaDeRed('tiktok',href,ctx.fixtureOrigin)){
+      const value={estado:'en_revision',url:id?.url||'',postId:id?.postId,evidencia:revision};guardar(value);
+      return {estado:'en_revision',published:true,repetido:false,evidencia:revision,...(value.url?{url:value.url}:{}),...(value.postId?{postId:value.postId}:{})};
+    }
+    if (command.network==='tiktok'?!!id&&!!ok:(ok || id || telegramOk)) {
       const url = id?.url || (command.network === 'telegram' ? urlLimpia(href) : '');
       const evidencia = ok || (telegramOk ? ('El mensaje apareció en el chat' + (titulo ? ' «' + titulo.slice(0, 40) + '»' : '') + '.') : 'La red abrió la publicación.');
       const value = { estado: 'publicado', url, postId: id?.postId, evidencia };
       guardar(value);
       return { estado: 'publicado', published: true, repetido: false, evidencia, ...(url ? { url } : {}), ...(id?.postId ? { postId: id.postId } : {}) };
     }
-    if (revision) {
+    if (revision&&command.network!=='tiktok') {
       const value = { estado: 'en_revision', url: id?.url || '', postId: id?.postId, evidencia: revision };
       guardar(value);
       return { estado: 'en_revision', published: true, repetido: false, evidencia: revision, ...(value.url ? { url: value.url } : {}), ...(id?.postId ? { postId: id.postId } : {}) };
@@ -724,6 +830,17 @@ export async function publishSocialPost(page, command, opts = {}) {
     catch { return fallo('registro', 'No puedo comprobar publicaciones anteriores. No pulsé nada.'); }
     if (previo) return desdeDiario(previo);
     if (!alive()) return fallo('pausa', 'Se pausó el control. No pulsé nada.');
+    const cuentaExacta=async(esperar=false)=>{
+      const limite=Date.now()+(esperar?4000:0);
+      do{
+        const cuenta=await cuentaTikTokDePagina(page,{fixtureOrigin:opts.allowHttpOrigin||null});
+        if(cuenta.acceso==='sesion_detectada')return cuenta.username===usuarioTikTok(cmd.destination);
+        if(cuenta.acceso==='inicio_requerido'||cuenta.acceso==='verificacion_pendiente'||!alive())return false;
+        if(esperar)await espera(250);
+      }while(Date.now()<limite);
+      return false;
+    };
+    if(cmd.network==='tiktok'&&!await cuentaExacta())return fallo('sesion_no_iniciada','No confirmé la cuenta exacta de TikTok en esta pestaña. No publiqué.');
 
     let crudos;
     try { crudos = await (opts.download || descargarMedios)(cmd.media, { allowHttpOrigin: opts.allowHttpOrigin || null }); }
@@ -753,12 +870,16 @@ export async function publishSocialPost(page, command, opts = {}) {
     if (acceso === 'verificacion_pendiente') return fallo('verificacion_pendiente', 'La red pide una verificación. Resuélvela en el monitor. No pulsé publicar.');
     if (acceso !== 'sesion_detectada') return fallo('sesion_no_iniciada', 'La sesión no está iniciada. No escribí credenciales ni pulsé publicar.');
 
+    if(cmd.network==='tiktok'&&!await cuentaExacta(true))return fallo('sesion_no_iniciada','TikTok Studio no mostró la cuenta aprobada. No publiqué.');
     const preparado = cmd.network === 'instagram' ? await prepararInstagram(page, cmd.caption, regla.files, alive)
       : cmd.network === 'tiktok' ? await prepararTikTok(page, cmd, regla.files, regla.modo, alive)
       : await prepararTelegram(page, cmd, regla.files, alive);
     if (!preparado.ok) return preparado.result;
     if (!alive()) return fallo('pausa', 'Se pausó el control antes de publicar. No pulsé el botón final.');
 
+    if(cmd.network==='tiktok'&&!await cuentaExacta())return fallo('sesion_no_iniciada','La cuenta de TikTok cambió o no está visible. No publiqué.');
+    if(cmd.network==='tiktok'&&!await fijarPrivacidad(page,cmd.privacy,true))return fallo('privacidad','La visibilidad aprobada cambió. No publiqué.');
+    if(cmd.network==='tiktok'&&!await verificarDivulgacionTikTok(page,cmd,alive,true))return fallo('divulgacion_comercial','Cambió la divulgación comercial. No publiqué.');
     const boton = await botonUnico(page, BOTON_FINAL[cmd.network]);
     if (boton.count !== 1) return fallo('boton', boton.count > 1 ? 'Hay más de un botón final. No pulsé ninguno.' : 'No encontré el botón final. No pulsé nada.');
     if (!boton.enabled) return fallo('boton', 'El botón final está deshabilitado. No lo pulsé.');
@@ -774,7 +895,7 @@ export async function publishSocialPost(page, command, opts = {}) {
     const msgsAntes = cmd.network === 'telegram' ? await mensajesCon(page, aguja) : 0;
     await boton.loc.click({ timeout: 4000, noWaitAfter: true }).catch(() => {});
     return await observar(page, cmd, {
-      ledger, key, meta, waitMs, alive, now, baseline, hrefAntes, msgsAntes, titulo: preparado.titulo || '',
+      ledger, key, meta, waitMs, alive, now, baseline, hrefAntes, msgsAntes, fixtureOrigin:opts.allowHttpOrigin||null, titulo: preparado.titulo || '',
     });
   } catch {
     if (reservado && key) {
@@ -789,14 +910,16 @@ export async function publishSocialPost(page, command, opts = {}) {
   }
 }
 
-export async function abrirInicioDeSesion(page, network, { target, alive = () => true } = {}) {
+export async function abrirInicioDeSesion(page, network, { target, alive = () => true, navegar=true, fixtureOrigin=null } = {}) {
   if (!REDES_ACCESO.includes(network)) return { ok: false, network, acceso: 'sin_confirmar', error: 'Red no admitida.' };
   if (!alive()) return { ok: false, network, acceso: 'sin_confirmar', error: 'Se pausó el control. No abrí la página.' };
   const url = target || LOGIN_URL[network];
-  try { await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 }); }
+  try { if(navegar)await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 }); }
   catch { return { ok: false, network, acceso: 'sin_confirmar', error: 'No pude abrir la página de inicio de sesión. No escribí nada.' }; }
-  const acceso = await detectarSesion(page, network);
+  if(!alive()||!paginaDeRed(network,page.url(),fixtureOrigin))return {ok:false,network,acceso:'sin_confirmar',error:'La pestaña no terminó en el sitio oficial de la red. No confirmé el inicio de sesión.'};
+  const cuenta=network==='tiktok'?await cuentaTikTokDePagina(page,{fixtureOrigin}):null;
+  const acceso = cuenta?cuenta.acceso:await detectarSesion(page, network);
   let titulo = '';
   try { titulo = await page.title(); } catch { /* sin título */ }
-  return { ok: true, network, acceso, url: urlLimpia(page.url()), titulo: String(titulo || '').slice(0, 180) };
+  return { ok: true, network, acceso, url: urlLimpia(page.url()), titulo: String(titulo || '').slice(0, 180),...(cuenta?.username?{username:cuenta.username,fotos:cuenta.fotos}:{}) };
 }

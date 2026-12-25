@@ -28,7 +28,7 @@ export function controlesUbicacionVisibles(conDiagnostico=false) {
  const out=[];
  const counts={candidatos:0,visibles:0,contextualizados:0,enlacesExcluidos:0};
  const resultado=(razon)=>conDiagnostico?{controles:out,razon,counts}:out;
- if(document.readyState==='loading'||document.visibilityState!=='visible')return resultado('documento_no_visible');
+ if(document.readyState==='loading'||(document.visibilityState!=='visible'&&conDiagnostico?.pestanaFondo!==true))return resultado('documento_no_visible');
  const visible=(e)=>{
   const r=e.getBoundingClientRect();
   if(!(r.width>0&&r.height>0&&r.top<innerHeight&&r.bottom>0&&r.left<innerWidth&&r.right>0))return false;
@@ -124,7 +124,16 @@ export function controlesUbicacionVisibles(conDiagnostico=false) {
 export async function leerUbicacionMarketplaceSinArrancar(browser,{timeoutMs=1500,conDiagnostico=false}={}) {
  const salida=(ubicacion,razon,counts)=>conDiagnostico?{ubicacion,diagnostico:{razon,...(counts?{counts}: {})}}:ubicacion;
  if(!browser?.ready||browser.pending>0)return salida(null,'monitor_no_disponible');
- const page=browser.page;
+ const activa=browser.page;
+ // No focus, navigation, start or fallback to another arbitrary social page.
+ // An existing, unique Marketplace filter tab is authoritative when another network is active.
+ const elegir=()=>{
+  if(activa&&!activa.isClosed()&&esVistaFiltrosMarketplace(activa.url()))return activa;
+  const candidatas=browser.context?.pages?.().filter(p=>!p.isClosed()&&esVistaFiltrosMarketplace(p.url()))||[];
+  return candidatas.length===1?candidatas[0]:null;
+ };
+ const page=elegir();
+ if(!page&&activa&&!activa.isClosed())return salida(null,'ruta_no_apta');
  if(!page||page.isClosed()||typeof page.on!=='function'||typeof page.off!=='function')return salida(null,'pestana_no_disponible');
  const url=page.url();
  if(!esVistaFiltrosMarketplace(url))return salida(null,'ruta_no_apta');
@@ -132,9 +141,9 @@ export async function leerUbicacionMarketplaceSinArrancar(browser,{timeoutMs=150
  page.on('framenavigated',invalidar);page.on('close',invalidar);
  try{
   // Si Chromium no responde, liberar el lock sin intentar recuperación ni navegar.
-  const datos=await Promise.race([page.evaluate(controlesUbicacionVisibles,true),new Promise(resolve=>{timer=setTimeout(()=>resolve(null),timeoutMs)})]);
+  const datos=await Promise.race([page.evaluate(controlesUbicacionVisibles,page===activa?true:{pestanaFondo:true}),new Promise(resolve=>{timer=setTimeout(()=>resolve(null),timeoutMs)})]);
   if(!datos)return salida(null,'timeout');
-  if(cambio||!browser.ready||browser.page!==page||page.isClosed()||page.url()!==url||browser.pending>0)return salida(null,'navegacion_o_control_cambio');
+  if(cambio||!browser.ready||browser.page!==activa||elegir()!==page||page.isClosed()||page.url()!==url||browser.pending>0)return salida(null,'navegacion_o_control_cambio');
   const resultado=clasificarUbicacionControl(Array.isArray(datos)?datos:datos.controles);
   const razones=['documento_no_visible','modal_visible','demasiados_controles','sin_ciudad','sin_contexto','control_no_visible','sin_control'];
   const razon=resultado.ubicacion||resultado.razon==='ambiguo'?resultado.razon:razones.includes(datos.razon)?datos.razon:resultado.razon;

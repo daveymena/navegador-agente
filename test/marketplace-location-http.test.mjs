@@ -41,9 +41,15 @@ test('HTTP del mismo handler de producción: HMAC scope/sub/replay, disponibilid
   page.url=()=> 'https://www.facebook.com/marketplace/item/123/';
   assert.deepEqual(await post(token()),{status:200,body:{ok:false,estado:'no_verificada',diagnostico:{razon:'ruta_no_apta'}}});assert.equal(reads,1);
   page.url=()=> 'https://www.facebook.com/marketplace/';
+  const tiktok={url:()=> 'https://www.tiktok.com/login',isClosed:()=>false};
+  browser.page=tiktok;browser.context={pages:()=>[tiktok,page]};
+  assert.equal((await post(token())).body.ubicacion,'Cali');assert.equal(browser.page,tiktok);assert.equal(reads,2);
+  browser.context={pages:()=>[tiktok,page,{...page}]};
+  assert.equal((await post(token())).body.estado,'no_verificada');assert.equal(reads,2);
+  browser.page=page;delete browser.context;
   page.evaluate=async()=>{reads++;estado.mode='manual';return [{label:'Cali · 40 km',contexto:'Filtros',role:'button',visible:true}]};
   assert.deepEqual(await post(token()),{status:200,body:{ok:false,estado:'no_verificada',diagnostico:{razon:'navegacion_o_control_cambio'}}});
-  assert.equal(locked,false);assert.equal(reads,2);
+  assert.equal(locked,false);assert.equal(reads,3);
   estado.mode='agent';
   page.evaluate=async()=>({controles:[],razon:'sin_contexto',counts:{candidatos:2,visibles:1,contextualizados:0,enlacesExcluidos:0,privado:'texto sensible'},privado:'NO EXPORTAR'});
   assert.deepEqual(await post(token()),{status:200,body:{ok:false,estado:'no_verificada',diagnostico:{razon:'sin_contexto',counts:{candidatos:2,visibles:1,contextualizados:0,enlacesExcluidos:0}}}});

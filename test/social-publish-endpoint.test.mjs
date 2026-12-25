@@ -5,7 +5,7 @@ import http from 'node:http';
 import { test } from 'node:test';
 import { huellaSocial } from '../social-publish.mjs';
 import { paginaInstagram, paginaLogin } from './fixtures/social-pages.mjs';
-import { startApp } from './helpers.mjs';
+import { startApp, API_TOKEN } from './helpers.mjs';
 
 const secret = 'c3'.repeat(32);
 const jpg = Buffer.from('/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=', 'base64');
@@ -46,14 +46,26 @@ test('publicar en redes y abrir el login: firma, sesión, un solo clic y sin cre
     assert.equal((await abrir('whatsapp')).status, 400);
     assert.equal((await post('/api/ventaspro/open-login', { network: 'tiktok', ticket: sign('open-login', { command: { network: 'instagram' } }) })).status, 400);
 
+    const tabs=async cmd=>{const r=await fetch(app.baseUrl+'/api/v1/browser/tabs',{method:cmd?'POST':'GET',headers:{Authorization:'Bearer '+API_TOKEN,'Content-Type':'application/json'},...(cmd?{body:JSON.stringify(cmd)}:{})});return (await r.json()).tabs};
+    const anterior=(await tabs({op:'new',url:app.baseUrl+'/healthz'})).find(t=>t.active);
+    const ids=new Map();
     for (const network of ['facebook', 'instagram', 'tiktok', 'telegram']) {
       const r = await (await abrir(network)).json();
       assert.equal(r.ok, true, network + ' ' + JSON.stringify(r));
       assert.equal(r.network, network);
+      assert.match(r.tabId,/^tab-[1-9][0-9]*$/);ids.set(network,r.tabId);
+      const lista=await tabs();assert.equal(lista.find(t=>t.active).id,r.tabId);assert.equal(lista.find(t=>t.id===anterior.id)?.url,anterior.url);
       assert.equal(r.acceso, 'inicio_requerido');
       assert.match(r.url, new RegExp('/login/' + network));
       assert.doesNotMatch(r.url, /instagram\.com|tiktok\.com|facebook\.com|telegram\.org/);
     }
+    assert.equal(new Set(ids.values()).size,4);
+    const reabre=await (await abrir('tiktok')).json();assert.equal(reabre.tabId,ids.get('tiktok'));
+    const estadoTik=await post('/api/ventaspro/native-panel',{ticket:sign('native-panel',{command:{accion:'estado',tabId:reabre.tabId}})});
+    assert.equal(estadoTik.status,200);const t=await estadoTik.json();assert.equal(t.tabId,reabre.tabId);assert.match(t.url,/login\/tiktok$/);
+    await abrir('telegram');
+    const pestañaPerdida=await post('/api/ventaspro/native-panel',{ticket:sign('native-panel',{command:{accion:'estado',tabId:reabre.tabId}})});assert.equal(pestañaPerdida.status,409);
+    const entradaOtra=await post('/api/ventaspro/native-panel',{ticket:sign('native-panel',{command:{accion:'entrada',tipo:'type',texto:'fixture-no-secreto',tabId:reabre.tabId}})});assert.equal(entradaOtra.status,409);
     assert.equal(eventos.write || 0, 0);
     assert.equal(eventos.submit || 0, 0);
     const bloqueado = await post('/api/ventaspro/control', { ticket: sign('control', { command: { accion: 'click', texto: 'Entrar' } }) });
@@ -69,7 +81,7 @@ test('publicar en redes y abrir el login: firma, sesión, un solo clic y sin cre
     assert.equal(estado.accesoTelegram, 'inicio_requerido');
     assert.equal(estado.accesoInstagram, 'sin_confirmar');
     assert.equal(estado.accesoFacebook, 'sin_confirmar');
-    assert.equal(estado.accesoTikTok, 'sin_confirmar');
+    assert.equal(estado.accesoTikTok, 'inicio_requerido');assert.equal(estado.cuentaTikTok,null);
     assert.equal(Object.hasOwn(estado, 'apiToken'), false);
 
     const ok = await (await social()).json();
