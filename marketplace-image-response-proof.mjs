@@ -5,8 +5,8 @@ import {createHash} from 'node:crypto';
  * ajenos ni ejecuta solicitudes. Duplicidad, navegación o TTL invalidan. */
 export function iniciarRastreoAdjuntos(page) {
   const main=page.mainFrame(), entradas=new Map();
-  let activo=true,timer,contador=0;
-  const cerrar=()=>{if(!activo)return;activo=false;clearTimeout(timer);page.off('request',alSolicitar);page.off('response',alResponder);page.off('requestfailed',alFallar);page.off('framenavigated',alNavegar);page.off('close',cerrar);for(const e of entradas.values())void e.elemento?.dispose().catch(()=>{});entradas.clear();};
+  let activo=true,timer,contador=0,cuerpos=0,bytes=0;
+  const cerrar=()=>{if(!activo)return;activo=false;clearTimeout(timer);page.off('request',alSolicitar);page.off('response',alResponder);page.off('requestfailed',alFallar);page.off('framenavigated',alNavegar);page.off('close',cerrar);for(const e of entradas.values()){void e.elemento?.dispose().catch(()=>{});delete e.cuerpoCrop;}entradas.clear();cuerpos=bytes=0;};
   const alSolicitar=r=>{
     try{
       if(!activo||r.resourceType()!=='image'||r.frame()!==main||!/^https:\/\//i.test(r.url()))return;
@@ -21,12 +21,67 @@ export function iniciarRastreoAdjuntos(page) {
   const alNavegar=f=>{if(f===main)cerrar();};
   page.on('request',alSolicitar);page.on('response',alResponder);page.on('requestfailed',alFallar);page.on('framenavigated',alNavegar);page.on('close',cerrar);
   timer=setTimeout(cerrar,300_000); timer.unref?.();
-  return {cerrar,obtener:src=>{const e=activo?entradas.get(src):null;return e&&!e.ambigua&&e.response?e:null;},diagnostico:src=>{if(!activo)return 'rastreo_cerrado';const e=entradas.get(src);return !e||!e.response&&!e.ambigua?'sin_respuesta_observada':e.ambigua?'solicitudes_ambiguas':e.diagnostico||'respuesta_observada';}};
+  const guardarCuerpo=(e,body,mime)=>{
+    if(!activo||e.ambigua||!e.response||![...entradas.values()].includes(e)||e.cuerpoCrop||
+       !Buffer.isBuffer(body)||body.length<1||body.length>12*1024*1024||
+       cuerpos>=8||bytes+body.length>96*1024*1024)return false;
+    e.cuerpoCrop={body,mime};cuerpos++;bytes+=body.length;return true;
+  };
+  return {cerrar,guardarCuerpo,obtener:src=>{const e=activo?entradas.get(src):null;return e&&!e.ambigua&&e.response?e:null;},diagnostico:src=>{if(!activo)return 'rastreo_cerrado';const e=entradas.get(src);return !e||!e.response&&!e.ambigua?'sin_respuesta_observada':e.ambigua?'solicitudes_ambiguas':e.diagnostico||'respuesta_observada';}};
 }
 async function conLimite(promise,ms=2000) {
   let timer;
   try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('respuesta_no_disponible')),ms);})]);}
   finally{clearTimeout(timer);}
+}
+
+/** Segunda prueba independiente: la miniatura visible debe coincidir con
+ * el render del cuerpo íntegro ya observado cuando el hit de puntero es
+ * delegado a un wrapper legítimo. No modifica el DOM ni solicita imágenes. */
+async function comprobarRecorteVisible(page,cuerpo,mime,dom){
+  if(!cuerpo||!mime||!dom.captura)return 'dom_crop_cuerpo';
+  let png;
+  try{png=await page.screenshot({type:'png',clip:dom.captura,scale:'css',timeout:2000});}
+  catch{return 'dom_crop_captura';}
+  try{
+    return await conLimite(page.evaluate(async ({captura,fuente,mime,dom})=>{
+      const decodificar=(data,type)=>createImageBitmap(new Blob([Uint8Array.from(atob(data),c=>c.charCodeAt(0))],{type}));
+      const real=await decodificar(captura,'image/png'),original=await decodificar(fuente,mime);
+      try{
+        const w=real.width,h=real.height;
+        if(w<32||h<32||Math.abs(w-dom.captura.width)>2||Math.abs(h-dom.captura.height)>2)return 'dom_crop_geometria';
+        const render=document.createElement('canvas');render.width=w;render.height=h;
+        const r=render.getContext('2d');if(!r)return 'dom_crop_captura';
+        r.fillStyle='#fff';r.fillRect(0,0,w,h);
+        if(dom.fit==='fill')r.drawImage(original,0,0,w,h);
+        else {
+          const zoom=dom.fit==='cover'?Math.max(w/original.width,h/original.height):Math.min(w/original.width,h/original.height);
+          const ww=original.width*zoom,hh=original.height*zoom;
+          r.drawImage(original,(w-ww)/2,(h-hh)/2,ww,hh);
+        }
+        const lado=48,canvas=document.createElement('canvas');canvas.width=canvas.height=lado;
+        const ctx=canvas.getContext('2d',{willReadFrequently:true});if(!ctx)return 'dom_crop_captura';
+        const take=img=>{ctx.fillStyle='#fff';ctx.fillRect(0,0,lado,lado);ctx.drawImage(img,0,0,lado,lado);return ctx.getImageData(0,0,lado,lado).data;};
+        const a=take(real),b=take(render),control=dom.controlRelativo;
+        let puntos=0,suma=0,malos=0;
+        const bloques=Array.from({length:36},()=>[0,0]);
+        for(let y=0;y<lado;y++)for(let x=0;x<lado;x++){
+          const fx=(x+.5)/lado,fy=(y+.5)/lado;
+          // Sólo el botón X y esquinas cuyo adorno se comprobó en el DOM.
+          if(control&&fx>=control.left-2/w&&fx<=control.right+2/w&&fy>=control.top-2/h&&fy<=control.bottom+2/h)continue;
+          if(dom.redondeado&&(fx<.18||fx>.82)&&(fy<.18||fy>.82))continue;
+          const i=(y*lado+x)*4,d=(Math.abs(a[i]-b[i])+Math.abs(a[i+1]-b[i+1])+Math.abs(a[i+2]-b[i+2]))/3;
+          const bloque=bloques[Math.floor(y/8)*6+Math.floor(x/8)];
+          puntos++;suma+=d;if(d>24)malos++;bloque[0]++;bloque[1]+=d;
+        }
+        // A diferencia de una coincidencia promedio, un bloque local
+        // discrepante o una fracción de píxeles falsa impiden la prueba.
+        if(puntos<lado*lado*.75)return 'dom_crop_insuficiente';
+        if(suma/puntos>9||malos/puntos>.08||bloques.some(([n,d])=>n>=8&&d/n>20))return 'dom_crop_diferente';
+        return 'dom_crop_verificado';
+      }finally{real.close();original.close();}
+    },{captura:png.toString('base64'),fuente:cuerpo.toString('base64'),mime,dom}));
+  }catch{return 'dom_crop_captura';}
 }
 
 /** Lee exclusivamente el cuerpo HTTPS que la misma página YA recibió para
@@ -49,6 +104,7 @@ export async function muestraAdjuntoRemotoCompleto(page,adjunto,esperada,rastreo
     const el=document.querySelectorAll(selector)[adjunto.index];
     if(!(el instanceof HTMLImageElement)||!el.complete||!el.naturalWidth||!el.naturalHeight||el.currentSrc!==adjunto.src)return fallo('dom_fuente');
     const r=el.getBoundingClientRect(),c=getComputedStyle(el);
+    if(typeof el.checkVisibility==='function'&&!el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true,contentVisibilityAuto:true}))return fallo('dom_oculto');
     if(c.visibility!=='visible'||c.display==='none'||r.width<32||r.height<32||r.width>1024||r.height>1024||
        r.x<0||r.y<0||r.right>innerWidth||r.bottom>innerHeight)return fallo('dom_geometria');
     if(Math.abs(Math.log((el.naturalWidth/el.naturalHeight)/ratio))>.015||el.naturalWidth*el.naturalHeight>25_000_000)return fallo('dom_proporcion_fuente');
@@ -70,14 +126,16 @@ export async function muestraAdjuntoRemotoCompleto(page,adjunto,esperada,rastreo
       return ps.content!=='none'&&ps.content!=='normal'&&ps.display!=='none'&&ps.visibility==='visible'&&Number(ps.opacity)>0&&
         (!['""',"''"].includes(ps.content)||ps.backgroundImage!=='none'||!transparente(ps.backgroundColor)||ps.boxShadow!=='none'||(['Top','Right','Bottom','Left'].some(k=>parseFloat(ps['border'+k+'Width'])>3&&!transparente(ps['border'+k+'Color']))));
     };
-    let opacidad=1;
+    let opacidad=1,redondeado=false;
     for(let a=el;a;a=a.parentElement){
       const st=getComputedStyle(a);
       opacidad*=Number(st.opacity);
-      if(st.visibility!=='visible'||st.display==='none'||opacidad<.9||st.filter!=='none'||st.maskImage!=='none')return fallo('dom_oculto');
+      if(st.visibility!=='visible'||st.display==='none'||st.contentVisibility==='hidden'||opacidad<.9||st.filter!=='none'||st.maskImage!=='none')return fallo('dom_oculto');
       // Restrict explicit clip paths to a zero-inset rounded rectangle;
       // other crop geometries could hide all but selected sample points.
       if(st.clipPath!=='none'&&!/^inset\(0px(?: 0px){0,3}(?: round [\d.% px]+)?\)$/.test(st.clipPath))return fallo('dom_recorte_css');
+      if((a===el||['hidden','clip','auto','scroll'].includes(st.overflowX)||['hidden','clip','auto','scroll'].includes(st.overflowY))&&
+        ['borderTopLeftRadius','borderTopRightRadius','borderBottomLeftRadius','borderBottomRightRadius'].some(k=>parseFloat(st[k])>0)||/ round /.test(st.clipPath))redondeado=true;
       if(st.transform!=='none'){
         // Positioning/axis-aligned responsive scaling is ornamental, unlike
         // rotation, perspective, skew or inversion which may hide the photo.
@@ -92,16 +150,32 @@ export async function muestraAdjuntoRemotoCompleto(page,adjunto,esperada,rastreo
     // Geometry only establishes the same attached IMG is substantially
     // visible; benign rounded/clipped corners can be outside its hit area.
     const puntos=[.06,.17,.28,.39,.5,.61,.72,.83,.94];
-    let visibles=0,adornos=0;
+    let visibles=0,adornos=0,ancestros=0;
+    // La fila semántica es el ancestro común mínimo IMG/X dentro del
+    // máximo de cinco niveles ya usado para reconocer el adjunto.
+    let fila=el.parentElement,prof=0;
+    while(fila&&!fila.contains(control)&&prof++<5)fila=fila.parentElement;
+    if(!fila||fila===document.body||fila===document.documentElement||!fila.contains(control)||prof>=5)fila=null;
+    if(c.pointerEvents==='none'&&!fila)return fallo('dom_hit_fila');
+    let areaHit=el;
+    if(c.pointerEvents==='none'){
+      while(areaHit!==fila&&getComputedStyle(areaHit).pointerEvents==='none')areaHit=areaHit.parentElement;
+      if(areaHit===el||getComputedStyle(areaHit).pointerEvents==='none'||!fila.contains(areaHit))areaHit=null;
+    }
     for(const fx of puntos)for(const fy of puntos){
       const x=r.left+fx*r.width,y=r.top+fy*r.height,top=document.elementFromPoint(x,y);
       if(top===el){visibles++;continue;}
+      // Un wrapper inmediato puede recibir el puntero sin sustituir los
+      // píxeles del IMG. Se exige luego prueba visual independiente.
+      if(c.pointerEvents==='none'&&areaHit&&top===areaHit&&top!==el){visibles++;ancestros++;continue;}
       if(top&&(top===control||control.contains(top))){adornos++;continue;}
       // Missing hits ONLY at opposite corner quadrants and on an ancestor;
       // an image/foreign overlay or any central/edge-middle hole is a fail.
       const esquina=(fx<.18||fx>.82)&&(fy<.18||fy>.82);
-      if(esquina&&top?.contains(el)){adornos++;continue;}
-      return fallo('dom_superpuesto_hit');
+      if(esquina&&redondeado&&top?.contains(el)&&(c.pointerEvents!=='none'||fila?.contains(top))){adornos++;continue;}
+      if(top?.contains(el))return fallo('dom_hit_ancestro_fuera');
+      if(top&&fila?.contains(top))return fallo('dom_hit_hermano');
+      return fallo('dom_hit_otro');
     }
     if(visibles<65||visibles+adornos!==81)return fallo('dom_visibilidad_insuficiente');
 
@@ -119,7 +193,10 @@ export async function muestraAdjuntoRemotoCompleto(page,adjunto,esperada,rastreo
         ['::before','::after'].some(x=>pseudoPintado(otro,x));
       if(pintado)return fallo('dom_superpuesto_pintura');
     }
-    return {w:el.naturalWidth,h:el.naturalHeight,layout:JSON.stringify([r.width,r.height,c.objectFit,c.objectPosition,c.borderRadius,visibles,adornos])};
+    const captura={x:r.x+scrollX,y:r.y+scrollY,width:r.width,height:r.height};
+    const controlRelativo=area?{left:(b.left-r.left)/r.width,right:(b.right-r.left)/r.width,top:(b.top-r.top)/r.height,bottom:(b.bottom-r.top)/r.height}:null;
+    return {w:el.naturalWidth,h:el.naturalHeight,layout:JSON.stringify([r.width,r.height,c.objectFit,c.objectPosition,c.borderRadius,visibles,adornos,ancestros]),
+      ancestros,fit:c.objectFit,redondeado,captura,controlRelativo};
   },{adjunto,selector,ratio:esperada.ratio});
   try{
     registro.diagnostico='vinculo_no_verificado';
@@ -159,11 +236,23 @@ export async function muestraAdjuntoRemotoCompleto(page,adjunto,esperada,rastreo
       },{base64:body.toString('base64'),mime}));
       if(!muestra||muestra.w!==antes.w||muestra.h!==antes.h||!await vinculo())return null;
       registro.muestra={...muestra,pruebaRespuesta:createHash('sha256').update(body).digest('hex')};
+      // Acotado por límite de 12 MiB/respuesta, 8 adjuntos y TTL del
+      // rastreo. No guardar ni exponer estos bytes fuera del registro.
+      if(antes.ancestros&&!rastreo.guardarCuerpo(registro,body,mime)){registro.diagnostico='dom_crop_limite';return null;}
+    }
+    if(antes.ancestros){
+      registro.diagnostico='dom_crop_cuerpo';
+      if(!registro.cuerpoCrop||createHash('sha256').update(registro.cuerpoCrop.body).digest('hex')!==registro.muestra?.pruebaRespuesta||!await vinculo())return null;
+      const crop=await comprobarRecorteVisible(page,registro.cuerpoCrop.body,registro.cuerpoCrop.mime,antes);
+      registro.diagnostico=crop;
+      if(crop!=='dom_crop_verificado')return null;
+      registro.diagnostico='vinculo_no_verificado';
+      if(!await vinculo())return null;
     }
     registro.diagnostico='vinculo_no_verificado';
     const despues=await inspeccionar(),m=registro.muestra;
     if(despues?.reason){registro.diagnostico=despues.reason;return null;}
     if(!despues||JSON.stringify(antes)!==JSON.stringify(despues)||m.w!==despues.w||m.h!==despues.h||!await vinculo())return null;
-    registro.diagnostico='respuesta_verificada';return {...m,src:adjunto.src,layout:despues.layout};
+    registro.diagnostico=antes.ancestros?'respuesta_verificada_ancestro':'respuesta_verificada';return {...m,src:adjunto.src,layout:despues.layout};
   }catch{return null;}
 }
