@@ -526,12 +526,18 @@ async function fotoVisualDocumento(page,expected,anteriores,visuales){
       sample=await muestraCssLocalConControl(page,elementos[0],visuales[i]);
       if(!sample)sample=await muestraAdjuntoVisibleMarketplace(page,elementos[0],visuales[i]);
     }
-    if(!sample)return {reason:'pixeles_no_verificables'};
+    if(!sample){
+      // Solo clase del origen, nunca URL o datos de la imagen. Permite
+      // distinguir miniatura local ilegible de una remota sin prueba.
+      const css=/^url\("/.test(fuentes[i]),uri=css?fuentes[i].slice(5,-2):fuentes[i];
+      const tipo=/^blob:/i.test(uri)?'blob':/^data:image\//i.test(uri)?'data':/^https?:/i.test(uri)?'remoto':'otro';
+      return {reason:'pixeles_no_verificables',origenAdjunto:(css?'css_':'img_')+tipo};
+    }
     if(!coincideMuestraMarketplace(visuales[i],sample)){
       return {reason:visuales.some((v,j)=>j!==i&&coincideMuestraMarketplace(v,sample))?'galeria_cambio':'galeria'};
     }
     if(visuales.some((v,j)=>j!==i&&coincideMuestraMarketplace(v,sample)))return {reason:'sin_evidencia'};
-    chosen.push({index:i,src:sample.src});
+    chosen.push({index:i,src:sample.src,...(sample.layout?{layout:sample.layout}:{})});
   }
   const alFinal=await fotosVisibles(page);
   const final=(alFinal.rows??alFinal.region)?.filter(src=>!anteriores.urls.includes(src));
@@ -542,7 +548,10 @@ async function fotoVisualDocumento(page,expected,anteriores,visuales){
 // Prueba completa del archivo raster local que genera el propio formulario.
 // No hay fetch, URL remota, cookies ni screenshot de una vista previa.
 // Solo se usa si la única superposición es el botón semántico de quitar
-// foto ligado al mismo adjunto, conservando el área de la caja y proporción.
+// foto ligado al mismo adjunto. Una miniatura cuadrada CSS cover/contain
+// puede representar una foto rectangular: se decodifica la fuente local
+// COMPLETA (no los píxeles del crop), incluida la parte fuera de la caja.
+// La geometría/estilo se fija en la prueba para detectar cambios posteriores.
 async function muestraCssLocalConControl(page,adjunto,esperada){
   if(!Number.isSafeInteger(adjunto.control))return null;
   const comprobar=async()=>{
@@ -568,7 +577,14 @@ async function muestraCssLocalConControl(page,adjunto,esperada){
       if(css.backgroundRepeat!=='no-repeat'||!['100% 100%','cover','contain'].includes(css.backgroundSize)||
         rect.width<32||rect.height<32||rect.width>1024||rect.height>1024||
         rect.x<0||rect.y<0||rect.right>innerWidth||rect.bottom>innerHeight||
-        Math.abs(Math.log(rect.width/rect.height/ratio))>.015)return null;
+        // No aceptar una caja que distorsiona 100% 100%; cover/contain son
+        // miniaturas legítimas y la proporción REAL se valida al decodificar.
+        (css.backgroundSize==='100% 100%'&&Math.abs(Math.log(rect.width/rect.height/ratio))>.015))return null;
+      const layoutDe=()=>{
+        const c=getComputedStyle(el),r=el.getBoundingClientRect();
+        return JSON.stringify([r.width,r.height,c.backgroundSize,c.backgroundPosition,c.backgroundRepeat,c.borderRadius]);
+      };
+      const layout=layoutDe();
       const overlap=r=>Math.max(0,Math.min(r.right,rect.right)-Math.max(r.left,rect.left))*Math.max(0,Math.min(r.bottom,rect.bottom)-Math.max(r.top,rect.top));
       if(overlap(b)<=0||overlap(b)/(rect.width*rect.height)>.20||b.x<rect.x+rect.width*.55||b.y>rect.y+rect.height*.35)return null;
       if(el.children.length)return null;
@@ -581,14 +597,18 @@ async function muestraCssLocalConControl(page,adjunto,esperada){
         if(!overlap(otro.getBoundingClientRect()))continue;
         const st=getComputedStyle(otro);if(st.display!=='none'&&st.visibility==='visible'&&st.opacity!=='0')return null;
       }
-      const img=new Image();img.src=uri;await img.decode();
-      if(!el.isConnected||!control.isConnected||getComputedStyle(el).backgroundImage!==source||!img.naturalWidth||!img.naturalHeight)return null;
+      const img=new Image();img.src=uri;
+      let timer;
+      try{await Promise.race([img.decode(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('decode_timeout')),1000);})]);}
+      finally{clearTimeout(timer);}
+      if(!el.isConnected||!control.isConnected||getComputedStyle(el).backgroundImage!==source||layoutDe()!==layout||!img.naturalWidth||!img.naturalHeight)return null;
+      if(Math.abs(Math.log((img.naturalWidth/img.naturalHeight)/ratio))>.015)return null;
       const canvas=document.createElement('canvas');canvas.width=canvas.height=32;
       const ctx=canvas.getContext('2d',{willReadFrequently:true});if(!ctx)return null;
       ctx.fillStyle='#fff';ctx.fillRect(0,0,32,32);ctx.drawImage(img,0,0,32,32);
       const rgba=ctx.getImageData(0,0,32,32).data,rgb=[];
       for(let i=0;i<rgba.length;i+=4)rgb.push(rgba[i],rgba[i+1],rgba[i+2]);
-      return {src:source,ratio:img.naturalWidth/img.naturalHeight,rgb};
+      return {src:source,ratio:img.naturalWidth/img.naturalHeight,rgb,layout};
     },{adjunto,ratio:esperada.ratio});
     return muestra&&await comprobar()?muestra:null;
   }catch{return null;}
@@ -809,8 +829,10 @@ async function guardarContinuidad(page, saved, draft, catInfo) {
 function falloPreparacion(saved){
   const d=falloFirma(saved.resume?.proof);
   // Diagnóstico enumerado, sin URL de imagen, datos de producto, sesión ni contenido.
-  console.warn('[Marketplace] pre-envio fotos: '+d.diagnosticoFicha);
-  return {...failure('fotos','No pude verificar las fotos cargadas ('+d.detalle+'). Revisa la ficha antes de continuar.'),diagnosticoFicha:d.diagnosticoFicha};
+  const tipo=saved.resume?.proof?.origenAdjunto;
+  const origenAdjunto=typeof tipo==='string'&&/^(css|img)_(blob|data|remoto|otro)$/.test(tipo)?tipo:null;
+  console.warn('[Marketplace] pre-envio fotos: '+d.diagnosticoFicha+(origenAdjunto?' origen_adjunto='+origenAdjunto:''));
+  return {...failure('fotos','No pude verificar las fotos cargadas ('+d.detalle+'). Revisa la ficha antes de continuar.'),diagnosticoFicha:d.diagnosticoFicha,...(origenAdjunto?{origenAdjunto}:{})};
 }
 
 // Si el campo de fotos no es un único <input type=file> accesible, se abre el selector con el botón «Añadir fotos».
