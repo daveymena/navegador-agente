@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { test } from 'node:test';
-import { crearVerificadorVentas } from '../ventaspro-bridge.mjs';
+import { crearVerificadorVentas, crearVerificadorVentasPorNegocio } from '../ventaspro-bridge.mjs';
 import { startApp } from './helpers.mjs';
 
 const secret = 'a1'.repeat(32);
@@ -24,7 +24,7 @@ test('la firma vence, no cambia de fin ni se puede repetir', () => {
 
 test('el panel recibe sesión privada sin contraseña ni el token de la API', async () => {
   const app = await startApp({ env: { APP_PASSWORD: 'ClaveFicticia123', PUBLIC_ACCESS: '0',
-    ALLOW_PRIVATE_NETWORK: '0', VENTASPRO_EMBED: '1', VENTASPRO_BRIDGE_SECRET: secret } });
+    ALLOW_PRIVATE_NETWORK: '0', VENTASPRO_EMBED: '1', VENTASPRO_BRIDGE_SECRET: secret, VENTASPRO_PANEL_TENANT_ID: '1' } });
   try {
     const call = (path, options) => fetch(app.baseUrl + path, options);
     const auth = (ticket, caller = origin) => call('/api/ventaspro/session', {
@@ -70,7 +70,7 @@ test('el panel recibe sesión privada sin contraseña ni el token de la API', as
 
 test('Atlas controla la misma pantalla que observa el monitor', { skip: !process.env.PLAYWRIGHT_EXECUTABLE_PATH }, async () => {
   const app = await startApp({ env: { APP_PASSWORD: 'ClaveFicticia123', PUBLIC_ACCESS: '0',
-    ALLOW_PRIVATE_NETWORK: '0', VENTASPRO_EMBED: '1', VENTASPRO_BRIDGE_SECRET: secret } });
+    ALLOW_PRIVATE_NETWORK: '0', VENTASPRO_EMBED: '1', VENTASPRO_BRIDGE_SECRET: secret, VENTASPRO_PANEL_TENANT_ID: '1' } });
   try {
     const control = (accion, extra = {}) => fetch(app.baseUrl + '/api/ventaspro/control', {
       method: 'POST', body: JSON.stringify({ ticket: sign('control', { command: { accion, ...extra } }) })
@@ -105,4 +105,24 @@ test('Atlas controla la misma pantalla que observa el monitor', { skip: !process
       assert.ok(!events.includes('apiToken'));
     } finally { clearTimeout(timeout); await reader.cancel(); }
   } finally { await app.stop(); }
+});
+
+test('owner explícito para todos scopes: ausente o ajeno no autoriza',()=>{
+  const scopes=['session','control','native-panel','marketplace-location','marketplace-draft','marketplace-draft-state','marketplace-draft-status','marketplace-publish','marketplace-reconcile','marketplace-progress','social-publish','open-login','meta-ai-preview','meta-ai-monitor'];
+  for(const id of [0,NaN,undefined,1.5,-1]) for(const scope of scopes) assert.equal(crearVerificadorVentasPorNegocio(secret,id)(sign(scope),scope),null);
+  const check=crearVerificadorVentasPorNegocio(secret,7);
+  for(const scope of scopes){assert.equal(check(sign(scope,{sub:1}),scope),null);assert.equal(check(sign(scope,{sub:7}),scope).sub,7);}
+});
+test('HTTP en instalación sin propietario y propietario ajeno rechaza antes de cualquier operación',async()=>{
+ for(const tenant of ['', 'invalid','7']){
+  const app=await startApp({env:{APP_PASSWORD:'fixture-test-pass',PUBLIC_ACCESS:'0',ALLOW_PRIVATE_NETWORK:'0',VENTASPRO_EMBED:'1',VENTASPRO_BRIDGE_SECRET:secret,VENTASPRO_NATIVE_PANEL:'1',VENTASPRO_PANEL_TENANT_ID:tenant}});
+  try{
+   const call=(p,scope,header={})=>fetch(app.baseUrl+p,{method:'POST',headers:{'Content-Type':'application/json',...header},body:JSON.stringify({ticket:sign(scope,{command:{accion:'ver'}})})});
+   const auth=await call('/api/ventaspro/session','session',{origin,'x-forwarded-proto':'https','Content-Type':'text/plain;charset=UTF-8'});assert.equal(auth.status,401);
+   assert.equal((await call('/api/ventaspro/control','control')).status,401);
+   assert.equal((await call('/api/ventaspro/native-panel','native-panel')).status,401);
+   assert.equal((await call('/api/ventaspro/social-publish','social-publish')).status,401);
+   assert.equal((await call('/api/ventaspro/marketplace-publish','marketplace-publish')).status,401);
+  }finally{await app.stop();}
+ }
 });

@@ -28,3 +28,14 @@ export function crearVerificadorVentas(secret, now = Date.now) {
     return payload;
   };
 }
+
+/** Una instalación, un propietario. Un owner ausente o no válido jamás
+ * habilita el puente, aunque el HMAC sea válido. No afecta API local propia. */
+export function crearVerificadorVentasPorNegocio(secret, tenantId, now = Date.now) {
+  const verificar=crearVerificadorVentas(secret,now);
+  return (ticket,scope)=>{
+    if(!Number.isSafeInteger(tenantId)||tenantId<1)return null;
+    const grant=verificar(ticket,scope);
+    return grant?.sub===tenantId?grant:null;
+  };
+}
