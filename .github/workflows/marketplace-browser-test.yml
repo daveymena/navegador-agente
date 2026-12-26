@@ -3,8 +3,17 @@ on:
   pull_request:
     paths:
       - 'marketplace-draft.mjs'
+      - 'marketplace-image-response-proof.mjs'
+      - 'marketplace-progress.mjs'
+      - 'marketplace-prep-status.mjs'
       - 'marketplace-city-key.mjs'
       - 'test/marketplace-draft.test.mjs'
+      - 'test/marketplace-photo-proof.test.mjs'
+      - 'test/marketplace-photo-rectangular-23.test.mjs'
+      - 'test/marketplace-photo-remote-24.test.mjs'
+      - 'test/marketplace-prep-status.test.mjs'
+      - 'test/marketplace-publish.test.mjs'
+      - 'test/marketplace-ubicacion-visible.test.mjs'
       - '.github/workflows/marketplace-browser-test.yml'
   workflow_dispatch:
 permissions:
@@ -24,4 +33,4 @@ jobs:
       - name: Probar ficha autorizada sin publicar
         run: |
           export PLAYWRIGHT_EXECUTABLE_PATH="$(node -e "process.stdout.write(require('playwright').chromium.executablePath())")"
-          node --test test/marketplace-draft.test.mjs
+          node --test test/marketplace-draft.test.mjs test/marketplace-photo-proof.test.mjs test/marketplace-photo-rectangular-23.test.mjs test/marketplace-photo-remote-24.test.mjs test/marketplace-prep-status.test.mjs test/marketplace-publish.test.mjs test/marketplace-ubicacion-visible.test.mjs
