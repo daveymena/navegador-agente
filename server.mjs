@@ -18,6 +18,7 @@ import { demoFields, demoValues, demoControls, demoEvidence, validatePlan } from
 import { resolverConsultaUbicacionMarketplace } from './marketplace-location.mjs';
 import { prepareMarketplaceDraft, inspectMarketplaceDraft, publishMarketplaceDraft, consultarReciboMarketplace, openMarketplaceForm, isMarketplaceForm, MARKETPLACE, cityKey } from './marketplace-draft.mjs';
 import { crearFuentePantallaPanel } from './panel-frame.mjs';
+import { crearMonitorTikTokQrPrivado, resolverMonitorTikTokQrPrivado } from './tiktok-private-qr.mjs';
 import { crearRegistroPreparacion } from './marketplace-prep-status.mjs';
 import { crearMonitorFicha, identidadMonitorValida } from './marketplace-progress.mjs';
 import { crearVerificadorVentasPorNegocio, ventasOrigins, VENTAS_SESSION_MS } from './ventaspro-bridge.mjs';
@@ -58,8 +59,16 @@ function ventasCookie(req) {
   return token && ventasSessions.get(token) > Date.now() ? token : null;
 }
 
-let metaMonitor;
+let metaMonitor, qrPrivado;
 async function ventasBridge(req, res, pathname) {
+  if(pathname==='/api/ventaspro/tiktok-qr-privado'&&!req.headers.origin){
+    const enabled=req.method==='POST'&&process.env.VENTASPRO_NATIVE_PANEL==='1'&&process.env.VENTASPRO_PRIVATE_TIKTOK_QR==='1';
+    const input=await readBody(req,8192);
+    qrPrivado??=crearMonitorTikTokQrPrivado({browser,fixtureOrigin:origenDePruebaSocial(),occupied:()=>ventasActionRunning||!!state.activeTaskId||state.mode!=='agent'||!!metaMonitor?.activo(),lock:()=>{ventasActionRunning=true;frame=null;},unlock:()=>{ventasActionRunning=false;frame=null;queueMicrotask(worker);}});
+    const r=await resolverMonitorTikTokQrPrivado(input,{verify:verificarVentas,tenantId:ventasTenantId,enabled,monitor:qrPrivado});
+    res.setHeader('Cache-Control','private, no-store');
+    return json(res,r.status,r.body);
+  }
   if(pathname==='/api/ventaspro/meta-ai-monitor'&&!req.headers.origin){
     metaMonitor??=crearMonitorMetaAi({browser,occupied:()=>ventasActionRunning||!!state.activeTaskId||state.mode!=='agent',lock:()=>{ventasActionRunning=true;},unlock:()=>{ventasActionRunning=false;queueMicrotask(worker);}});
     const input=await readBody(req,8192);
@@ -67,6 +76,7 @@ async function ventasBridge(req, res, pathname) {
     res.setHeader('Cache-Control','private, no-store');return json(res,r.status,r.body);
   }
   if(metaMonitor?.activo()&&pathname!=='/api/ventaspro/session')return fail(res,409,'Cierra el Monitor Meta AI para usar el navegador.');
+  if(qrPrivado?.activo())return fail(res,409,'Cierra el acceso QR privado de TikTok antes de usar el navegador.');
   if (req.method !== 'POST') return fail(res, 405, 'Método no permitido.');
   if (pathname === '/api/ventaspro/session') {
     if (!ventasOrigins.has(req.headers.origin) || !secureCookie(req)) return fail(res, 403, 'Origen no permitido.');
@@ -1686,6 +1696,7 @@ async function ensureStreaming() {
   if (!browser.ready || browser.streaming) return Boolean(browser.streaming);
   if (streamingPromise) return streamingPromise;
   streamingPromise = browser.startStreaming((data, metadata) => {
+    if(qrPrivado?.activo())return;
     const width = Number(metadata.deviceWidth) || 1280;
     const height = Number(metadata.deviceHeight) || 800;
     frame = { image: 'data:image/jpeg;base64,' + data, width, height };
@@ -1697,22 +1708,22 @@ async function ensureStreaming() {
   return streamingPromise;
 }
 async function primeFrame() {
-  if (!browser.ready) return;
+  if (!browser.ready||qrPrivado?.activo()) return;
   try {
     const bytes = await browser.screenshot({ format: 'jpeg', quality: config.limits.captureQuality });
-    if (bytes) {
+    if (bytes&&!qrPrivado?.activo()) {
       frame = { image: 'data:image/jpeg;base64,' + bytes.toString('base64'), width: 1280, height: 800 };
       if (clients.size) emit('frame', frame);
     }
   } catch {}
 }
 async function captureFrame() {
-  if (browser.streaming) return;
+  if (browser.streaming||qrPrivado?.activo()) return;
   if (!clients.size || capturing || !browser.ready) return;
   capturing = true;
   try {
     const bytes = await browser.screenshot({ format: 'jpeg', quality: config.limits.captureQuality });
-    if (bytes) {
+    if (bytes&&!qrPrivado?.activo()) {
       frame = { image: 'data:image/jpeg;base64,' + bytes.toString('base64'), width: 1280, height: 800 };
       emit('frame', frame);
     }
@@ -1781,6 +1792,9 @@ const server = http.createServer(async (req, res) => {
         ...(browserState.error ? { browserError: browserState.error } : {})
       });
     }
+    // Single-owner QR lease freezes generic APIs, including state/capture/SSE and all input.
+    // Only health and the signed, bounded owner QR route remain available.
+    if(qrPrivado?.activo()&&pathname.startsWith('/api/')&&pathname!=='/api/ventaspro/tiktok-qr-privado')return fail(res,409,'El acceso QR privado de TikTok está abierto.');
     if (pathname.startsWith('/api/ventaspro/')) return await ventasBridge(req, res, pathname);
     if (pathname.startsWith('/api/v1/')) {
       return await apiRoutes(req, res, url);
