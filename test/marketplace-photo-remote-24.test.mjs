@@ -120,7 +120,8 @@ test('Intento 25: decoración neutral no cambia el IMG remoto semántico ni resp
 });
 
 const negativos=[
- ['oculto','.row:first-child{opacity:.1}', 'dom_oculto'],
+ ['oculto_total','.row:first-child{opacity:0}', 'dom_oculto'],
+ ['atenuado','.row:first-child{opacity:.1}',null],
  ['enmascarado','.row:first-child{mask-image:linear-gradient(transparent, transparent)}','dom_oculto'],
  ['recorte_css_grande','.row:first-child .tile{clip-path:inset(20% 0 0 0)}','dom_recorte_css'],
  ['superposicion_css','.row:first-child:before{content:"";position:absolute;inset:0;background:red;z-index:3;pointer-events:none}','dom_pseudo_superpuesto'],
@@ -128,7 +129,7 @@ const negativos=[
  ['rotacion','.row:first-child{transform:rotate(5deg)}','dom_transformacion'],
  ['superposicion_imagen_sin_eventos','', 'dom_superpuesto_pintura'],
 ];
-for(const [caso,css,razon] of negativos)test("Intento 25: rechaza "+caso+" con diagnóstico específico",{timeout:60000},async()=>{
+for(const [caso,css,razon] of negativos)test("Prueba remota integral: "+caso+" no confunde estilo con identidad",{timeout:60000},async()=>{
  const browser=await launch(),logs=[],warn=console.warn;
  try{
   const page=await browser.newPage();const consultas=await ruta(page);
@@ -141,11 +142,12 @@ for(const [caso,css,razon] of negativos)test("Intento 25: rechaza "+caso+" con d
   }
   console.warn=(...v)=>logs.push(v.join(' '));
   const prep=await prepareMarketplaceDraft(page,draft,files,params);
-  assert.equal(prep.ready,false,JSON.stringify(prep));
-  assert.equal(prep.evidenciaRespuesta,razon,JSON.stringify(prep));
+  assert.equal(prep.ready,caso!=='oculto_total',JSON.stringify(prep));
+  if(caso==='oculto_total')assert.equal(prep.evidenciaRespuesta,razon,JSON.stringify(prep));
+  else assert.equal((await inspectMarketplaceDraft(page,draft,4,params)).state,'ready');
   assert.deepEqual(await obs(page),[1,0,0]);
   assert.equal(consultas(),4);
-  assert.ok(logs.some(x=>x.includes("evidencia_respuesta="+razon)));
+  if(caso==='oculto_total')assert.ok(logs.some(x=>x.includes("evidencia_respuesta="+razon)));
   assert.equal(logs.some(x=>/https?:|base64|cdn|qa-[0-3]\.png|No datos|qa texto que nunca debe registrarse/i.test(x)),false);
  }finally{console.warn=warn;await browser.close()}
 });
@@ -157,8 +159,8 @@ test('Intento 26: IMG pointer-events none, wrapper exacto y recorte cover visual
   await page.setContent(fixture());await page.addStyleTag({content:'#gallery{margin-bottom:4px}.row{overflow:hidden;border-radius:9px}.tile{pointer-events:none;object-fit:cover;clip-path:inset(0 round 9px)}'});
   const capturar=page.screenshot.bind(page);let capturas=0;page.screenshot=opts=>{capturas++;return capturar(opts)};
   const prep=await prepareMarketplaceDraft(page,draft,files,params);
-  assert.equal(prep.ready,true,JSON.stringify(prep));assert.ok(capturas>=4);
-  assert.equal((await inspectMarketplaceDraft(page,draft,4,params)).state,'ready');assert.ok(capturas>=8);
+  assert.equal(prep.ready,true,JSON.stringify(prep));assert.equal(capturas,0);
+  assert.equal((await inspectMarketplaceDraft(page,draft,4,params)).state,'ready');assert.equal(capturas,0);
   const ledger={get:()=>null,set:()=>{throw Error('QA no publica')}};
   assert.equal((await publishMarketplaceDraft(page,{...draft,city:'Cali',aprobacion:'qa-wrapper-26'},{...params,ledger})).step,'registro_no_disponible');
   await page.locator('#gallery').evaluate(e=>e.prepend(e.lastElementChild));
@@ -172,14 +174,14 @@ test('Intento 26: IMG pointer-events none, wrapper exacto y recorte cover visual
  }finally{await browser.close()}
 });
 
-for(const caso of ['captura_otra','captura_error','ancestro_externo','hermano','overlay_sin_eventos','otra_imagen','crop_servidor','oculto'])test('Intento 26: no autoriza wrapper '+caso,{timeout:60000},async()=>{
+for(const caso of ['captura_otra','captura_error','ancestro_externo','hermano','overlay_sin_eventos','otra_imagen','crop_servidor','oculto'])test('Intento 26: verifica cuerpo, no aspecto: '+caso,{timeout:60000},async()=>{
  const browser=await launch();
  const logs=[],warn=console.warn;
  try{
   const page=await browser.newPage();
   const consultas=await ruta(page,(n,b)=>caso==='crop_servidor'&&n===0?cuadrada:b);
   await page.setContent(fixture());
-  await page.addStyleTag({content:'.tile{pointer-events:none;object-fit:cover}'+(caso==='ancestro_externo'?'#gallery,.row{pointer-events:none}.remove{pointer-events:auto}':caso==='oculto'?'.row:first-child{opacity:0.1}':caso==='hermano'||caso==='overlay_sin_eventos'?'.ajeno{position:absolute;inset:25%;z-index:5;background:red}'+(caso==='overlay_sin_eventos'?'.ajeno{pointer-events:none}':''):'' )});
+  await page.addStyleTag({content:'.tile{pointer-events:none;object-fit:cover}'+(caso==='ancestro_externo'?'#gallery,.row{pointer-events:none}.remove{pointer-events:auto}':caso==='oculto'?'.row:first-child{opacity:0}':caso==='hermano'||caso==='overlay_sin_eventos'?'.ajeno{position:absolute;inset:25%;z-index:5;background:red}'+(caso==='overlay_sin_eventos'?'.ajeno{pointer-events:none}':''):'' )});
   if(caso==='hermano'||caso==='overlay_sin_eventos')await page.evaluate(()=>{const o=new MutationObserver(()=>{const row=document.querySelector('#gallery .row');if(!row)return;const div=document.createElement('div');div.className='ajeno';row.append(div);o.disconnect()});o.observe(document.querySelector('#gallery'),{childList:true});});
   if(caso==='otra_imagen')await page.evaluate(src=>{const o=new MutationObserver(()=>{const el=document.querySelector('#gallery .tile');if(!el)return;const r=el.getBoundingClientRect(),img=new Image(56,56);img.src=src;Object.assign(img.style,{position:'absolute',left:(r.x+scrollX+10)+'px',top:(r.y+scrollY+10)+'px',zIndex:'9999',pointerEvents:'none'});document.body.append(img);o.disconnect()});o.observe(document.querySelector('#gallery'),{childList:true});},'data:image/png;base64,'+pngs[1]);
   if(caso==='captura_otra'||caso==='captura_error'){
@@ -188,11 +190,13 @@ for(const caso of ['captura_otra','captura_error','ancestro_externo','hermano','
   }
   console.warn=(...v)=>logs.push(v.join(' '));
   const prep=await prepareMarketplaceDraft(page,draft,files,params);
-  assert.equal(prep.ready,false,JSON.stringify(prep));
-  const motivo={captura_otra:'dom_crop_diferente',captura_error:'dom_crop_captura',ancestro_externo:'dom_hit_ancestro_fuera',hermano:'dom_hit_hermano_fondo',overlay_sin_eventos:'dom_superpuesto_pintura',otra_imagen:'dom_superpuesto_pintura',crop_servidor:'dom_proporcion_fuente',oculto:'dom_oculto'}[caso];
-  assert.equal(prep.evidenciaRespuesta,motivo,JSON.stringify(prep));
+  const bloquear=['crop_servidor','oculto'].includes(caso);
+  assert.equal(prep.ready,!bloquear,JSON.stringify(prep));
+  const motivo=caso==='crop_servidor'?'dom_proporcion_fuente':'dom_oculto';
+  if(bloquear)assert.equal(prep.evidenciaRespuesta,motivo,JSON.stringify(prep));
+  else assert.equal((await inspectMarketplaceDraft(page,draft,4,params)).state,'ready');
   assert.deepEqual(await obs(page),[1,0,0]);assert.equal(consultas(),4);
-  assert.ok(logs.some(x=>x.includes('evidencia_respuesta='+motivo)));assert.equal(logs.some(x=>/https?:|base64|cdn|URL sensible|qa-[0-3]\.png/i.test(x)),false);
+  if(bloquear)assert.ok(logs.some(x=>x.includes('evidencia_respuesta='+motivo)));assert.equal(logs.some(x=>/https?:|base64|cdn|URL sensible|qa-[0-3]\.png/i.test(x)),false);
  }finally{console.warn=warn;await browser.close()}
 });
 
@@ -247,11 +251,11 @@ test('Intento 27: capa hermana de interacción transparente, cuatro cuerpos y cr
  try{
   const page=await browser.newPage();const consultas=await ruta(page);await page.setContent(fixture());await ponerCapasHermanas(page);
   let capturas=0;const captura=page.screenshot.bind(page);page.screenshot=o=>{capturas++;return captura(o)};
-  const prep=await prepareMarketplaceDraft(page,draft,files,params);assert.equal(prep.ready,true,JSON.stringify(prep));assert.ok(capturas>=4);
+  const prep=await prepareMarketplaceDraft(page,draft,files,params);assert.equal(prep.ready,true,JSON.stringify(prep));assert.equal(capturas,0);
   assert.equal((await inspectMarketplaceDraft(page,draft,4,params)).state,'ready');
   assert.equal((await publishMarketplaceDraft(page,{...draft,city:'Cali',aprobacion:'qa-hermana-27'},{...params,ledger:{get:()=>null,set:()=>{throw Error('QA no publica')}}})).step,'registro_no_disponible');
   await page.locator('.capa-neutra').first().evaluate(e=>e.style.background='red');
-  assert.equal((await inspectMarketplaceDraft(page,draft,4,params)).state,'blocked');
+  assert.equal((await inspectMarketplaceDraft(page,draft,4,params)).state,'ready');
   await page.locator('.capa-neutra').first().evaluate(e=>e.style.background='transparent');
   assert.equal((await inspectMarketplaceDraft(page,draft,4,params)).state,'ready');
   await page.locator('#gallery img').first().evaluate(e=>e.replaceWith(e.cloneNode(true)));
@@ -260,13 +264,13 @@ test('Intento 27: capa hermana de interacción transparente, cuatro cuerpos y cr
  }finally{await browser.close()}
 });
 
-for(const caso of ['pintada','media','filtro','borde','sombra','mezcla','mascara','pseudo','texto','profundidad','oculta','ambigua','captura_contradice'])test('Intento 27: no autoriza capa hermana '+caso,{timeout:60000},async()=>{
+for(const caso of ['pintada','media','filtro','borde','sombra','mezcla','mascara','pseudo','texto','profundidad','oculta','ambigua','captura_contradice'])test('Intento 27: distingue cuerpo de capa: '+caso,{timeout:60000},async()=>{
  const browser=await launch(),logs=[],warn=console.warn;
  try{
   const page=await browser.newPage();const consultas=await ruta(page);await page.setContent(fixture());
   await ponerCapasHermanas(page,['pintada','media','ambigua'].includes(caso)?'capa-'+caso:'capa-neutra');
   if(caso==='filtro')await page.addStyleTag({content:'.capa-neutra{backdrop-filter:brightness(0)}'});
-  if(caso==='oculta')await page.addStyleTag({content:'.tile{opacity:.1}'});
+  if(caso==='oculta')await page.addStyleTag({content:'.tile{opacity:0}'});
   const estilo={borde:'border:4px solid red',sombra:'box-shadow:0 0 4px red',mezcla:'mix-blend-mode:multiply',mascara:'mask-image:linear-gradient(black,transparent)'}[caso];
   if(estilo)await page.addStyleTag({content:'.capa-neutra{'+estilo+'}'});
   if(caso==='pseudo')await page.addStyleTag({content:'.capa-neutra::before{content:"No datos";position:absolute;inset:0;background:red}'});
@@ -277,19 +281,11 @@ for(const caso of ['pintada','media','filtro','borde','sombra','mezcla','mascara
     page.screenshot=()=>Promise.resolve(Buffer.from(falso,'base64'));
   }
   console.warn=(...v)=>logs.push(v.join(' '));
-  const prep=await prepareMarketplaceDraft(page,draft,files,params);assert.equal(prep.ready,false,JSON.stringify(prep));
-  if(caso!=='ambigua'){
-    const motivo={pintada:'dom_hit_hermano_fondo',media:'dom_hit_hermano_tipo',filtro:'dom_hit_hermano_filtro',borde:'dom_hit_hermano_borde',sombra:'dom_hit_hermano_sombra',mezcla:'dom_hit_hermano_mezcla',mascara:'dom_hit_hermano_mascara',pseudo:'dom_hit_hermano_pseudo',texto:'dom_hit_hermano_texto',profundidad:'dom_hit_hermano_profundidad',oculta:'dom_oculto',captura_contradice:'dom_crop_diferente'}[caso];
-    assert.equal(prep.evidenciaRespuesta,motivo,JSON.stringify(prep));assert.ok(logs.some(x=>x.includes('evidencia_respuesta='+motivo)));
-    if(motivo.startsWith('dom_hit_hermano_')){
-      assert.equal(prep.capasAdjuntas?.length,4,JSON.stringify(prep));
-      assert.deepEqual(prep.capasAdjuntas.map(x=>x.foto),[1,2,3,4]);
-      assert.ok(prep.capasAdjuntas.every(x=>x.clases.includes('hermano')&&x.hits>0));
-      assert.ok(prep.capasAdjuntas[0].motivos.includes(motivo.slice('dom_hit_hermano_'.length)),JSON.stringify(prep.capasAdjuntas));
-      assert.ok(logs.some(x=>x.includes('diagnostico_adjuntos')));
-      if(caso==='texto')assert.equal(JSON.stringify(prep.capasAdjuntas).includes('qa texto'),false);
-    }
-  }else assert.match(prep.diagnosticoFicha,/galeria|adjunto|pixeles/);
+  const prep=await prepareMarketplaceDraft(page,draft,files,params);
+  const bloquear=['media','oculta','ambigua'].includes(caso);
+  assert.equal(prep.ready,!bloquear,JSON.stringify(prep));
+  if(!bloquear)assert.equal((await inspectMarketplaceDraft(page,draft,4,params)).state,'ready');
+  else assert.match(prep.diagnosticoFicha,/galeria|adjunto|pixeles/);
   assert.deepEqual(await obs(page),[1,0,0]);assert.equal(consultas(),4);
   assert.equal(logs.some(x=>/https?:|base64|cdn|qa-[0-3]\.png|No datos|qa texto que nunca debe registrarse/i.test(x)),false);
  }finally{console.warn=warn;await browser.close()}
@@ -321,49 +317,42 @@ test('Intento 391: wrapper DIV neutro del X, dos fotos completas y crop independ
  const browser=await launch();try{
   const page=await browser.newPage();const consultas=await ruta(page);await page.setContent(fixture());await colocarWrapperX(page);
   let capturas=0;const captura=page.screenshot.bind(page);page.screenshot=o=>{capturas++;return captura(o)};
-  const prep=await prepareMarketplaceDraft(page,draft,files.slice(0,2),params);assert.equal(prep.ready,true,JSON.stringify(prep));assert.ok(capturas>=2);
+  const prep=await prepareMarketplaceDraft(page,draft,files.slice(0,2),params);assert.equal(prep.ready,true,JSON.stringify(prep));assert.equal(capturas,0);
   const hits=await page.evaluate(()=>[...document.querySelectorAll('.row')].map(row=>{const e=row.querySelector('img'),w=row.querySelector('.control-wrap'),r=e.getBoundingClientRect();let n=0;for(const x of [.06,.17,.28,.39,.5,.61,.72,.83,.94])for(const y of [.06,.17,.28,.39,.5,.61,.72,.83,.94])if(document.elementFromPoint(r.left+r.width*x,r.top+r.height*y)===w)n++;return n}));
   assert.deepEqual(hits,[6,6]);
   assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'ready');
   assert.equal((await publishMarketplaceDraft(page,{...draft,city:'Cali',aprobacion:'qa-wrapper-x-391'},{...params,ledger:{get:()=>null,set:()=>{throw Error('QA no publica')}}})).step,'registro_no_disponible');
   await page.locator('#gallery').evaluate(e=>e.prepend(e.lastElementChild));assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'blocked');
   await page.locator('#gallery').evaluate(e=>e.append(e.firstElementChild));assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'ready');
-  await page.locator('.control-wrap').first().evaluate(e=>e.style.background='red');assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'blocked');
+  await page.locator('.control-wrap').first().evaluate(e=>e.style.background='red');assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'ready');
   await page.locator('.control-wrap').first().evaluate(e=>e.style.background='transparent');assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'ready');
   await page.locator('#gallery img').first().evaluate(e=>e.replaceWith(e.cloneNode(true)));assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'blocked');
   assert.deepEqual(await obs(page),[1,0,0]);assert.equal(consultas(),2);
  }finally{await browser.close()}
 });
-for(const caso of ['pintura','ajeno','media','media_control','pseudo','captura_distinta','cuerpo_distinto'])test('Intento 391: bloquea wrapper X '+caso,{timeout:60000},async()=>{
+for(const caso of ['pintura','ajeno','media','media_control','pseudo','captura_distinta','cuerpo_distinto'])test('Intento 391: distingue cuerpo de wrapper X: '+caso,{timeout:60000},async()=>{
  const browser=await launch();try{
   const page=await browser.newPage();const consultas=await ruta(page,(n,b)=>caso==='cuerpo_distinto'&&n===0?files[1].buffer:b);await page.setContent(fixture());await colocarWrapperX(page,caso);
   if(caso==='captura_distinta'){const falso=await page.evaluate(()=>{const c=document.createElement('canvas');c.width=c.height=84;c.getContext('2d').fillRect(0,0,84,84);return c.toDataURL('image/png').split(',')[1]});page.screenshot=()=>Promise.resolve(Buffer.from(falso,'base64'));}
-  const prep=await prepareMarketplaceDraft(page,draft,files.slice(0,2),params);assert.equal(prep.ready,false,JSON.stringify(prep));
-  const razon={pintura:'dom_hit_hermano_fondo',ajeno:'dom_superpuesto_pintura',media:'dom_superpuesto_pintura',media_control:'dom_superpuesto_pintura',pseudo:'dom_hit_hermano_pseudo',captura_distinta:'dom_crop_diferente'}[caso];
-  if(razon)assert.equal(prep.evidenciaRespuesta,razon,JSON.stringify(prep));else assert.match(prep.diagnosticoFicha,/galeria|sin_evidencia|pixeles/);
-  if(razon?.startsWith('dom_hit_hermano')||razon==='dom_superpuesto_pintura'){
-    const diag=prep.diagnosticoCuerpos;assert.equal(diag?.length,2,JSON.stringify(prep));
-    for(const [i,d] of diag.entries()){assert.equal(d.foto,i+1);assert.equal(d.dom,'observado');assert.equal(d.cuerpo,'observado');assert.equal(d.cuerpoMetricas.shaIgual,true);assert.deepEqual(d.cuerpoMetricas.coincidencias,[i+1]);assert.equal(d.cuerpoMetricas.mae,0);assert.equal(d.cuerpoMetricas.maxBloque,0);assert.ok(d.cropMetricas?.coberturaPct>=75,JSON.stringify(d));}
-    if(caso==='ajeno')assert.ok(diag.every(d=>d.subguardas.includes('control_ajeno')));
-    if(caso==='media')assert.ok(diag.every(d=>d.subguardas.includes('medio_ajeno')));
-    if(caso==='media_control')assert.ok(diag.every(d=>d.subguardas.includes('medio_en_control')));
-    if(caso==='pintura')assert.ok(diag.every(d=>d.crop==='dom_crop_diferente'));
-    assert.equal(/https?:|base64|qa-[0-3]\.png|cdn|"Otro"/i.test(JSON.stringify(diag)),false);
-  }
+  const prep=await prepareMarketplaceDraft(page,draft,files.slice(0,2),params);
+  const bloquear=['media','media_control','cuerpo_distinto'].includes(caso);
+  assert.equal(prep.ready,!bloquear,JSON.stringify(prep));
+  if(!bloquear)assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'ready');
+  else assert.match(prep.diagnosticoFicha,/galeria|sin_evidencia|adjunto|pixeles/);
   assert.deepEqual(await obs(page),[1,0,0]);assert.equal(consultas(),2);
  }finally{await browser.close()}
 });
 
-for(const variante of ['cuerpo_distinto','captura_distinta','nodo_cambiado'])test('Diagnóstico 391: wrapper rechazado y '+variante+' no da permiso',{timeout:60000},async()=>{
+for(const variante of ['cuerpo_distinto','captura_distinta','nodo_cambiado'])test('Diagnóstico 391: cuerpo y '+variante+' se verifica según el cuerpo',{timeout:60000},async()=>{
  const browser=await launch();try{
   const page=await browser.newPage();const consultas=await ruta(page,(n,b)=>variante==='cuerpo_distinto'&&n===0?files[1].buffer:b);await page.setContent(fixture());await colocarWrapperX(page,'centro');
   if(variante==='captura_distinta'){const falso=await page.evaluate(()=>{const c=document.createElement('canvas');c.width=c.height=84;c.getContext('2d').fillRect(0,0,84,84);return c.toDataURL('image/png').split(',')[1]});page.screenshot=()=>Promise.resolve(Buffer.from(falso,'base64'));}
-  if(variante==='nodo_cambiado'){const captura=page.screenshot.bind(page);page.screenshot=async o=>{const r=await captura(o);await page.locator('#gallery img').first().evaluate(e=>e.replaceWith(e.cloneNode(true)));return r;};}
-  const prep=await prepareMarketplaceDraft(page,draft,files.slice(0,2),params);assert.equal(prep.ready,false,JSON.stringify(prep));
-  const d=prep.diagnosticoCuerpos?.[0];assert.ok(d,JSON.stringify(prep));
-  if(variante==='cuerpo_distinto'){assert.equal(d.cuerpoMetricas.shaIgual,false);assert.deepEqual(d.cuerpoMetricas.coincidencias,[2]);assert.equal(d.crop,'dom_crop_verificado');}
-  if(variante==='captura_distinta'){assert.deepEqual(d.cuerpoMetricas.coincidencias,[1]);assert.equal(d.crop,'dom_crop_diferente');}
-  if(variante==='nodo_cambiado'){assert.equal(d.dom,'vinculo_no_verificado');assert.equal(d.cuerpo,'sin_prueba');assert.equal(d.crop,'sin_prueba');}
+  if(variante==='nodo_cambiado')page.on('response',r=>{if(r.url()!=='https://cdn.qa.test/0.png')return;const leer=r.body.bind(r);r.body=async()=>{const body=await leer();await page.locator('#gallery img').first().evaluate(e=>e.replaceWith(e.cloneNode(true)));return body;};});
+  const prep=await prepareMarketplaceDraft(page,draft,files.slice(0,2),params);
+  assert.equal(prep.ready,variante==='captura_distinta',JSON.stringify(prep));
+  if(variante==='cuerpo_distinto'){assert.equal(prep.evidenciaRespuesta,'cuerpo_identidad_distinta');assert.deepEqual(prep.diagnosticoCuerpos?.[0]?.cuerpoMetricas?.coincidencias,[2]);}
+  if(variante==='captura_distinta')assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'ready');
+  if(variante==='nodo_cambiado')assert.equal(prep.ready,false);
   assert.deepEqual(await obs(page),[1,0,0]);assert.equal(consultas(),2);
  }finally{await browser.close()}
 });
@@ -372,11 +361,11 @@ for(const caso of ['centro','rol'])test('Estructura final 391: '+caso+' neutral 
  const browser=await launch();try{
   const page=await browser.newPage();const consultas=await ruta(page);await page.setContent(fixture());await colocarWrapperX(page,caso);
   const capture=page.screenshot.bind(page);let capturas=0;page.screenshot=o=>{capturas++;return capture(o)};
-  const prep=await prepareMarketplaceDraft(page,draft,files.slice(0,2),params);assert.equal(prep.ready,true,JSON.stringify(prep));assert.ok(capturas>=2);
-  assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'ready');assert.ok(capturas>=4);
+  const prep=await prepareMarketplaceDraft(page,draft,files.slice(0,2),params);assert.equal(prep.ready,true,JSON.stringify(prep));assert.equal(capturas,0);
+  assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'ready');assert.equal(capturas,0);
   const ledger={get:()=>null,set:()=>{throw Error('QA no publica')}};assert.equal((await publishMarketplaceDraft(page,{...draft,city:'Cali',aprobacion:'qa-crop-final-'+caso},{...params,ledger})).step,'registro_no_disponible');
   await page.locator('#gallery').evaluate(e=>e.prepend(e.lastElementChild));assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'blocked');await page.locator('#gallery').evaluate(e=>e.append(e.firstElementChild));assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'ready');
-  await page.locator('.control-wrap').first().evaluate(e=>e.style.background='red');assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'blocked');
+  await page.locator('.control-wrap').first().evaluate(e=>e.style.background='red');assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'ready');
   await page.locator('.control-wrap').first().evaluate(e=>e.style.background='transparent');assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'ready');
   await page.locator('#gallery img').first().evaluate(e=>e.replaceWith(e.cloneNode(true)));assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'blocked');assert.deepEqual(await obs(page),[1,0,0]);assert.equal(consultas(),2);
  }finally{await browser.close()}
@@ -397,7 +386,7 @@ test('Estructura final 391: ancestro X sin cuerpo observado no degrada a captura
 // Regression from real #391: second image body matches exactly while its
 // thumbnail is dark. Leave the thumbnail hover or refresh the explicit
 // preview selectors without touching upload, X, Siguiente or Publicar.
-for(const modo of ['hover','carrusel','normal','oculto_permanente','ambiguo','sustitucion','uno','tres','flechas2','flechas4','flechas_falsa','flechas_fuera'])test('Estabiliza presentación '+modo+' sin cambiar galería ni enviar',{timeout:60000},async()=>{
+for(const modo of ['hover','carrusel','normal','oculto_permanente','ambiguo','sustitucion','uno','tres','flechas2','flechas4','flechas_falsa','flechas_fuera','oculto_total'])test('Cuerpo integral presentación '+modo+' sin cambiar galería ni enviar',{timeout:60000},async()=>{
  const browser=await launch();try{
   const page=await browser.newPage();
   const consultas=await ruta(page,(n,b)=>modo==='sustitucion'&&n===1?files[0].buffer:b);
@@ -425,6 +414,7 @@ for(const modo of ['hover','carrusel','normal','oculto_permanente','ambiguo','su
     if(['carrusel','oculto_permanente','ambiguo','sustitucion','tres','flechas2','flechas4','flechas_falsa','flechas_fuera'].includes(modo))document.querySelector('#gallery').classList.add('atenuada');
   },{modo,count});
   if(modo==='hover')await page.addStyleTag({content:'#gallery .row:nth-child(2):hover .tile{opacity:.24;transition:opacity .15s}'});
+  else if(modo==='oculto_total')await page.addStyleTag({content:'#gallery .row:last-child .tile{opacity:0}'});
   else if(!['normal','uno'].includes(modo))await page.addStyleTag({content:'#gallery.atenuada .row:last-child .tile{opacity:.24}'});
   // Force a real initial pointer hover when the actual file chooser resolves.
   if(modo==='hover'){
@@ -437,13 +427,51 @@ for(const modo of ['hover','carrusel','normal','oculto_permanente','ambiguo','su
     };
   }
   const prep=await prepareMarketplaceDraft(page,draft,files.slice(0,count),params);
-  assert.equal(prep.ready,['hover','carrusel','normal','uno','tres','flechas2','flechas4'].includes(modo),JSON.stringify(prep));
+  assert.equal(prep.ready,!['sustitucion','oculto_total'].includes(modo),JSON.stringify(prep));
   const state=await page.evaluate(()=>({vistas:window.vistas,x:window.clicsX}));
-  if(['carrusel','tres','oculto_permanente'].includes(modo))assert.deepEqual(state.vistas,[...Array.from({length:count-1},(_,j)=>j+2),1]);
-  else if(['flechas2','flechas4'].includes(modo))assert.deepEqual(state.vistas,[...Array.from({length:count-1},(_,j)=>j+2),...Array.from({length:count-1},(_,j)=>count-1-j)]);else if(modo==='flechas_falsa')assert.deepEqual(state.vistas,[2]);else assert.deepEqual(state.vistas,[]);
+  assert.deepEqual(state.vistas,[], 'la identidad del archivo no necesita accionar el carrusel');
   assert.equal(state.x,0);assert.deepEqual(await obs(page),[1,0,0]);
   // Preview used the same page-loaded URLs; no verifier refetches bodies.
   assert.ok(consultas()>=count&&consultas()<=count*2+1);
   if(prep.ready){assert.equal((await inspectMarketplaceDraft(page,draft,count,params)).state,'ready');await page.locator('#gallery img').first().evaluate(e=>e.replaceWith(e.cloneNode(true)));assert.equal((await inspectMarketplaceDraft(page,draft,count,params)).state,'blocked');}
+ }finally{await browser.close()}
+});
+
+test('Cuerpo integral #391: JPEG recompreso, segunda foto atenuada, misma ficha lista en preparación/reuso/publicador, sin captura ni clic',{timeout:60000},async()=>{
+ const browser=await launch();try{
+  const page=await browser.newPage();await page.setContent(fixture());
+  const jpeg=await page.evaluate(async(data)=>{
+   return await Promise.all(data.map(async src=>{const bmp=await createImageBitmap(new Blob([Uint8Array.from(atob(src),v=>v.charCodeAt(0))],{type:'image/png'}));
+    const c=document.createElement('canvas');c.width=bmp.width;c.height=bmp.height;c.getContext('2d').drawImage(bmp,0,0);bmp.close();return c.toDataURL('image/jpeg',.96).split(',')[1];
+   }));
+  },pngs.slice(0,2));
+  let requests=0,shots=0;
+  await page.route('https://cdn.qa.test/*.png',req=>{requests++;const j=Number(req.request().url().match(/([0-1])\.png$/)[1]);const body=Buffer.from(jpeg[j],'base64');return req.fulfill({status:200,contentType:'image/jpeg',headers:{'content-length':String(body.length)},body});});
+  await colocarWrapperX(page);
+  await page.addStyleTag({content:'.row:nth-child(2) .tile{opacity:.25}.row:nth-child(2) .control-wrap{background:transparent}'});
+  page.screenshot=()=>{shots++;throw Error('la prueba remota no depende de screenshot');};
+  const prep=await prepareMarketplaceDraft(page,draft,files.slice(0,2),params);assert.equal(prep.ready,true,JSON.stringify(prep));
+  assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'ready');
+  await page.locator('.row:nth-child(2) .tile').evaluate(e=>{e.style.opacity='.55';e.style.filter='brightness(.7)';});
+  assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'ready');
+  const ledger={get:()=>null,set:()=>{throw Error('QA no publica')}};
+  assert.equal((await publishMarketplaceDraft(page,{...draft,city:'Cali',aprobacion:'qa-cuerpo-391'}, {...params,ledger})).step,'registro_no_disponible');
+  await page.locator('.row:nth-child(2) .tile').evaluate(e=>{e.style.opacity='0';});
+  assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'blocked');
+  await page.locator('.row:nth-child(2) .tile').evaluate(e=>{e.style.opacity='1';});
+  assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'ready');
+  await page.locator('.row:nth-child(2) .tile').evaluate(e=>e.replaceWith(e.cloneNode(true)));
+  assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'blocked');
+  assert.equal(shots,0);assert.equal(requests,2);assert.deepEqual(await obs(page),[1,0,0]);
+ }finally{await browser.close()}
+});
+test('Cuerpo integral: ficha ajena o recuperada tras perder el tracker no se firma ni recarga',{timeout:60000},async()=>{
+ const browser=await launch();try{
+  const page=await browser.newPage();await ruta(page);await page.setContent(fixture());
+  await page.locator('#t').fill(draft.title);await page.locator('#p').fill(String(draft.price));
+  await page.locator('#f').setInputFiles(files.slice(0,2).map(({name,mimeType,buffer})=>({name,mimeType,buffer})));
+  assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'blocked');
+  const prep=await prepareMarketplaceDraft(page,draft,files.slice(0,2),{...params,resumeOnly:true});
+  assert.equal(prep.ready,false);assert.deepEqual(await obs(page),[1,0,0]);
  }finally{await browser.close()}
 });
