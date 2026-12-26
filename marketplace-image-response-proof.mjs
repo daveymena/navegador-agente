@@ -37,7 +37,7 @@ async function conLimite(promise,ms=2000) {
 
 /** Segunda prueba independiente: la miniatura visible debe coincidir con
  * el render del cuerpo íntegro ya observado cuando el hit de puntero es
- * delegado a un wrapper legítimo. No modifica el DOM ni solicita imágenes. */
+ * delegado a un wrapper o capa hermana estrictamente neutra. No modifica el DOM ni solicita imágenes. */
 async function comprobarRecorteVisible(page,cuerpo,mime,dom){
   if(!cuerpo||!mime||!dom.captura)return 'dom_crop_cuerpo';
   let png;
@@ -150,7 +150,7 @@ export async function muestraAdjuntoRemotoCompleto(page,adjunto,esperada,rastreo
     // Geometry only establishes the same attached IMG is substantially
     // visible; benign rounded/clipped corners can be outside its hit area.
     const puntos=[.06,.17,.28,.39,.5,.61,.72,.83,.94];
-    let visibles=0,adornos=0,ancestros=0;
+    let visibles=0,adornos=0,ancestros=0,hermanos=0;
     // La fila semántica es el ancestro común mínimo IMG/X dentro del
     // máximo de cinco niveles ya usado para reconocer el adjunto.
     let fila=el.parentElement,prof=0;
@@ -162,6 +162,36 @@ export async function muestraAdjuntoRemotoCompleto(page,adjunto,esperada,rastreo
       while(areaHit!==fila&&getComputedStyle(areaHit).pointerEvents==='none')areaHit=areaHit.parentElement;
       if(areaHit===el||getComputedStyle(areaHit).pointerEvents==='none'||!fila.contains(areaHit))areaHit=null;
     }
+    // Facebook puede montar una zona de interacción transparente sobre el
+    // IMG, como hermana dentro de su fila. Un hit no demuestra pintura.
+    // Admitir sólo una cadena cercana, vacía y estrictamente no pintada;
+    // nunca otra imagen, icono, texto, botón pintado, filtro o máscara.
+    const neutra=a=>{
+      if(!(a instanceof HTMLElement)||!a.matches('div,span,button,a,label')||a.matches('[role="img"]')||
+        a.contains(el)||el.contains(a)||a.contains(control)||control.contains(a))return false;
+      const st=getComputedStyle(a);
+      const contorno=sty=>parseFloat(sty.outlineWidth)>0&&sty.outlineStyle!=='none'&&!transparente(sty.outlineColor);
+      const pinta=sty=>sty.backgroundImage!=='none'||!transparente(sty.backgroundColor)||sty.boxShadow!=='none'||
+        bordePintado(sty)||contorno(sty)||sty.filter!=='none'||(sty.backdropFilter&&sty.backdropFilter!=='none')||
+        sty.maskImage!=='none'||sty.mixBlendMode!=='normal'||sty.textShadow!=='none';
+      if(st.visibility!=='visible'||st.display==='none'||Number(st.opacity)<=0||pinta(st)||
+        [...a.childNodes].some(n=>n.nodeType===Node.TEXT_NODE&&n.textContent.trim()))return false;
+      for(const pseudo of ['::before','::after']){
+        const ps=getComputedStyle(a,pseudo);
+        if(ps.content!=='none'&&ps.content!=='normal'&&ps.display!=='none'&&ps.visibility==='visible'&&Number(ps.opacity)>0&&
+          (!['""',"''"].includes(ps.content)||pinta(ps)))return false;
+      }
+      return true;
+    };
+    const hermanaNeutra=top=>{
+      if(!top||!fila||!fila.contains(top)||top.contains(el)||getComputedStyle(top).pointerEvents==='none')return false;
+      let a=top,profundidad=0;
+      while(a&&!a.contains(el)){
+        if(++profundidad>5||!fila.contains(a)||!neutra(a))return false;
+        a=a.parentElement;
+      }
+      return !!a&&fila.contains(a);
+    };
     for(const fx of puntos)for(const fy of puntos){
       const x=r.left+fx*r.width,y=r.top+fy*r.height,top=document.elementFromPoint(x,y);
       if(top===el){visibles++;continue;}
@@ -169,6 +199,7 @@ export async function muestraAdjuntoRemotoCompleto(page,adjunto,esperada,rastreo
       // píxeles del IMG. Se exige luego prueba visual independiente.
       if(c.pointerEvents==='none'&&areaHit&&top===areaHit&&top!==el){visibles++;ancestros++;continue;}
       if(top&&(top===control||control.contains(top))){adornos++;continue;}
+      if(hermanaNeutra(top)){visibles++;hermanos++;continue;}
       // Missing hits ONLY at opposite corner quadrants and on an ancestor;
       // an image/foreign overlay or any central/edge-middle hole is a fail.
       const esquina=(fx<.18||fx>.82)&&(fy<.18||fy>.82);
@@ -195,8 +226,8 @@ export async function muestraAdjuntoRemotoCompleto(page,adjunto,esperada,rastreo
     }
     const captura={x:r.x+scrollX,y:r.y+scrollY,width:r.width,height:r.height};
     const controlRelativo=area?{left:(b.left-r.left)/r.width,right:(b.right-r.left)/r.width,top:(b.top-r.top)/r.height,bottom:(b.bottom-r.top)/r.height}:null;
-    return {w:el.naturalWidth,h:el.naturalHeight,layout:JSON.stringify([r.width,r.height,c.objectFit,c.objectPosition,c.borderRadius,visibles,adornos,ancestros]),
-      ancestros,fit:c.objectFit,redondeado,captura,controlRelativo};
+    return {w:el.naturalWidth,h:el.naturalHeight,layout:JSON.stringify([r.width,r.height,c.objectFit,c.objectPosition,c.borderRadius,visibles,adornos,ancestros,hermanos]),
+      ancestros,hermanos,fit:c.objectFit,redondeado,captura,controlRelativo};
   },{adjunto,selector,ratio:esperada.ratio});
   try{
     registro.diagnostico='vinculo_no_verificado';
@@ -238,9 +269,9 @@ export async function muestraAdjuntoRemotoCompleto(page,adjunto,esperada,rastreo
       registro.muestra={...muestra,pruebaRespuesta:createHash('sha256').update(body).digest('hex')};
       // Acotado por límite de 12 MiB/respuesta, 8 adjuntos y TTL del
       // rastreo. No guardar ni exponer estos bytes fuera del registro.
-      if(antes.ancestros&&!rastreo.guardarCuerpo(registro,body,mime)){registro.diagnostico='dom_crop_limite';return null;}
+      if((antes.ancestros||antes.hermanos)&&!rastreo.guardarCuerpo(registro,body,mime)){registro.diagnostico='dom_crop_limite';return null;}
     }
-    if(antes.ancestros){
+    if(antes.ancestros||antes.hermanos){
       registro.diagnostico='dom_crop_cuerpo';
       if(!registro.cuerpoCrop||createHash('sha256').update(registro.cuerpoCrop.body).digest('hex')!==registro.muestra?.pruebaRespuesta||!await vinculo())return null;
       const crop=await comprobarRecorteVisible(page,registro.cuerpoCrop.body,registro.cuerpoCrop.mime,antes);
@@ -253,6 +284,6 @@ export async function muestraAdjuntoRemotoCompleto(page,adjunto,esperada,rastreo
     const despues=await inspeccionar(),m=registro.muestra;
     if(despues?.reason){registro.diagnostico=despues.reason;return null;}
     if(!despues||JSON.stringify(antes)!==JSON.stringify(despues)||m.w!==despues.w||m.h!==despues.h||!await vinculo())return null;
-    registro.diagnostico=antes.ancestros?'respuesta_verificada_ancestro':'respuesta_verificada';return {...m,src:adjunto.src,layout:despues.layout};
+    registro.diagnostico=antes.hermanos?'respuesta_verificada_capa_neutra':antes.ancestros?'respuesta_verificada_ancestro':'respuesta_verificada';return {...m,src:adjunto.src,layout:despues.layout};
   }catch{return null;}
 }
