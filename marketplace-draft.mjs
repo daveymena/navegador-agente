@@ -834,7 +834,7 @@ function falloPreparacion(saved){
   const tipo=saved.resume?.proof?.origenAdjunto;
   const origenAdjunto=typeof tipo==='string'&&/^(css|img)_(blob|data|remoto|otro)$/.test(tipo)?tipo:null;
   const evidencia=saved.resume?.proof?.evidenciaRespuesta;
-  const evidenciaRespuesta=['rastreo_cerrado','sin_respuesta_observada','solicitudes_ambiguas','respuesta_observada','vinculo_no_verificado','dom_no_verificado','cabeceras_no_verificables','tamano_no_verificable','cuerpo_no_disponible','decodificacion_no_verificada'].includes(evidencia)?evidencia:null;
+  const evidenciaRespuesta=['rastreo_cerrado','sin_respuesta_observada','solicitudes_ambiguas','respuesta_observada','vinculo_no_verificado','dom_no_verificado','dom_fuente','dom_geometria','dom_proporcion_fuente','dom_ajuste','dom_control','dom_control_geometria','dom_control_oculto','dom_oculto','dom_transformacion','dom_recorte_css','dom_pseudo_superpuesto','dom_estructura','dom_superpuesto_hit','dom_superpuesto_pintura','dom_visibilidad_insuficiente','dom_limite','cabeceras_no_verificables','tamano_no_verificable','cuerpo_no_disponible','decodificacion_no_verificada'].includes(evidencia)?evidencia:null;
   console.warn('[Marketplace] pre-envio fotos: '+d.diagnosticoFicha+(origenAdjunto?' origen_adjunto='+origenAdjunto:'')+(evidenciaRespuesta?' evidencia_respuesta='+evidenciaRespuesta:''));
   return {...failure('fotos','No pude verificar las fotos cargadas ('+d.detalle+'). Revisa la ficha antes de continuar.'),diagnosticoFicha:d.diagnosticoFicha,...(origenAdjunto?{origenAdjunto}:{}),...(evidenciaRespuesta?{evidenciaRespuesta}:{})};
 }
