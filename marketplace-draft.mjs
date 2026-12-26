@@ -1,3 +1,4 @@
+import {iniciarRastreoAdjuntos,muestraAdjuntoRemotoCompleto} from "./marketplace-image-response-proof.mjs";
 import {ciudadClaveColombia,ciudadOpcionExacta} from "./marketplace-city-key.mjs";
 import { createHash, randomUUID } from 'node:crypto';
 
@@ -500,7 +501,7 @@ export function coincideMuestraMarketplace(a,b){
   return total/3072<=7&&bloques.every(d=>d/48<=18);
 }
 
-async function fotoVisualDocumento(page,expected,anteriores,visuales){
+async function fotoVisualDocumento(page,expected,anteriores,visuales,rastreo){
   if(!anteriores?.epoch||!Array.isArray(visuales)||visuales.length!==expected)return {reason:'sin_evidencia'};
   const epoch=await page.evaluate(()=>performance.timeOrigin);
   if(epoch!==anteriores.epoch)return {reason:'documento'};
@@ -524,6 +525,7 @@ async function fotoVisualDocumento(page,expected,anteriores,visuales){
       // no puede probar todos los píxeles. Una fuente raster LOCAL exacta del
       // adjunto (blob/data) sí permite comprobar el archivo completo.
       sample=await muestraCssLocalConControl(page,elementos[0],visuales[i]);
+      if(!sample)sample=await muestraAdjuntoRemotoCompleto(page,elementos[0],visuales[i],rastreo,fotosVisibles);
       if(!sample)sample=await muestraAdjuntoVisibleMarketplace(page,elementos[0],visuales[i]);
     }
     if(!sample){
@@ -531,13 +533,13 @@ async function fotoVisualDocumento(page,expected,anteriores,visuales){
       // distinguir miniatura local ilegible de una remota sin prueba.
       const css=/^url\("/.test(fuentes[i]),uri=css?fuentes[i].slice(5,-2):fuentes[i];
       const tipo=/^blob:/i.test(uri)?'blob':/^data:image\//i.test(uri)?'data':/^https?:/i.test(uri)?'remoto':'otro';
-      return {reason:'pixeles_no_verificables',origenAdjunto:(css?'css_':'img_')+tipo};
+      return {reason:'pixeles_no_verificables',origenAdjunto:(css?'css_':'img_')+tipo,...(!css&&tipo==='remoto'&&rastreo?{evidenciaRespuesta:rastreo.diagnostico(fuentes[i])}:{})};
     }
     if(!coincideMuestraMarketplace(visuales[i],sample)){
       return {reason:visuales.some((v,j)=>j!==i&&coincideMuestraMarketplace(v,sample))?'galeria_cambio':'galeria'};
     }
     if(visuales.some((v,j)=>j!==i&&coincideMuestraMarketplace(v,sample)))return {reason:'sin_evidencia'};
-    chosen.push({index:i,src:sample.src,...(sample.layout?{layout:sample.layout}:{})});
+    chosen.push({index:i,src:sample.src,...(sample.layout?{layout:sample.layout}:{}),...(sample.pruebaRespuesta?{pruebaRespuesta:sample.pruebaRespuesta}:{})});
   }
   const alFinal=await fotosVisibles(page);
   const final=(alFinal.rows??alFinal.region)?.filter(src=>!anteriores.urls.includes(src));
@@ -738,7 +740,7 @@ function falloFirma(actual){
   const reason=actual?.reason||(actual?.huella?'galeria_cambio':'lectura_no_verificada');
   return {diagnosticoFicha:reason,detalle:etiquetaFirma(reason)};
 }
-async function firmaVerificada(page, draft, count, category, anteriores, modo, visuales) {
+async function firmaVerificada(page, draft, count, category, anteriores, modo, visuales,rastreo) {
   const title=await textField(page,L.title);
   if(!title||await valueOf(title)!==draft.title)return {reason:'titulo'};
   const price=await textField(page,L.price);
@@ -749,7 +751,7 @@ async function firmaVerificada(page, draft, count, category, anteriores, modo, v
   if(!await selectCondition(page,draft.condition,{},true))return {reason:'estado'};
   const body=await page.locator('body').innerText({timeout:TIME});
   if(PHOTO_UPLOAD_ERROR.test(body)||renderedPhotoCount(body)!==count)return {reason:'contador_fotos'};
-  return visuales ? fotoVisualDocumento(page,count,anteriores,visuales) : {reason:'sin_evidencia'};
+  return visuales ? fotoVisualDocumento(page,count,anteriores,visuales,rastreo) : {reason:'sin_evidencia'};
 }
 
 async function esFormularioVacio(page) {
@@ -805,7 +807,7 @@ export async function inspectMarketplaceDraft(page, draft, count, {
     return same && revisaRuta() ? { state: 'partial' } : { state: 'blocked' };
   }
   if (!saved.ready || saved.photoCount !== count || !saved.resume.proof?.huella) return { state: 'blocked' };
-  const current = await firmaVerificada(page, draft, count, saved.resume.category, saved.resume.anteriores,saved.resume.proof.tipo,saved.resume.visuales).catch(() => null);
+  const current = await firmaVerificada(page, draft, count, saved.resume.category, saved.resume.anteriores,saved.resume.proof.tipo,saved.resume.visuales,saved.resume.rastreo).catch(() => null);
   if (!coincideFirma(current,saved.resume.proof) || !revisaRuta()) return { state: 'blocked' };
   const ciudad = await ciudadVisibleDeFichaMarketplace(page);
   if (!revisaRuta()) return { state: 'blocked' };
@@ -819,7 +821,7 @@ async function guardarContinuidad(page, saved, draft, catInfo) {
   // Esperar la evidencia sin volver a cargar archivos.
   for(let i=0;i<8;i++){
     saved.resume.proof=await firmaVerificada(page,draft,saved.photoCount,saved.resume.category,
-      saved.resume.anteriores,'visual',saved.resume.visuales).catch(()=>null);
+      saved.resume.anteriores,'visual',saved.resume.visuales,saved.resume.rastreo).catch(()=>null);
     if(saved.resume.proof?.huella)return true;
     if(i<7)await new Promise(r=>setTimeout(r,500));
   }
@@ -831,8 +833,10 @@ function falloPreparacion(saved){
   // Diagnóstico enumerado, sin URL de imagen, datos de producto, sesión ni contenido.
   const tipo=saved.resume?.proof?.origenAdjunto;
   const origenAdjunto=typeof tipo==='string'&&/^(css|img)_(blob|data|remoto|otro)$/.test(tipo)?tipo:null;
-  console.warn('[Marketplace] pre-envio fotos: '+d.diagnosticoFicha+(origenAdjunto?' origen_adjunto='+origenAdjunto:''));
-  return {...failure('fotos','No pude verificar las fotos cargadas ('+d.detalle+'). Revisa la ficha antes de continuar.'),diagnosticoFicha:d.diagnosticoFicha,...(origenAdjunto?{origenAdjunto}:{})};
+  const evidencia=saved.resume?.proof?.evidenciaRespuesta;
+  const evidenciaRespuesta=['rastreo_cerrado','sin_respuesta_observada','solicitudes_ambiguas','respuesta_observada','vinculo_no_verificado','dom_no_verificado','cabeceras_no_verificables','tamano_no_verificable','cuerpo_no_disponible','decodificacion_no_verificada'].includes(evidencia)?evidencia:null;
+  console.warn('[Marketplace] pre-envio fotos: '+d.diagnosticoFicha+(origenAdjunto?' origen_adjunto='+origenAdjunto:'')+(evidenciaRespuesta?' evidencia_respuesta='+evidenciaRespuesta:''));
+  return {...failure('fotos','No pude verificar las fotos cargadas ('+d.detalle+'). Revisa la ficha antes de continuar.'),diagnosticoFicha:d.diagnosticoFicha,...(origenAdjunto?{origenAdjunto}:{}),...(evidenciaRespuesta?{evidenciaRespuesta}:{})};
 }
 
 // Si el campo de fotos no es un único <input type=file> accesible, se abre el selector con el botón «Añadir fotos».
@@ -963,6 +967,7 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
       saved.resume.visuales=await muestrasMarketplace(page,files).catch(()=>null);
       if(!saved.resume.anteriores?.epoch||!Array.isArray(saved.resume.visuales)||saved.resume.visuales.some(v=>!v))
         return failure('fotos','No pude identificar los archivos aprobados antes de cargarlos. No envié fotos.');
+      saved.resume.rastreo=iniciarRastreoAdjuntos(page);
     }
     const photos = page.locator('input[type=file]:visible:enabled');
     const nInputs = await photos.count();
@@ -981,7 +986,7 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
     return await finish();
   } catch {
     return failure(step, 'El formulario cambió o venció la espera. No se hizo ningún envío.');
-  }
+  }finally{if(!saved?.ready)saved?.resume?.rastreo?.cerrar();}
 }
 
 // Abre el formulario de Marketplace en la pestaña de Atlas (nunca se le pide al dueño que lo abra).
@@ -1339,7 +1344,7 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
   if (saved.resume) {
     if(Number.isSafeInteger(owner)&&owner!==saved.resume.owner)return out('ficha','La ficha corresponde a otro negocio. No pulsé nada.');
     if(!saved.resume.proof?.huella)return out('ficha','No pude comprobar la identidad de las fotos originales. No pulsé Siguiente ni Publicar.',{diagnosticoFicha:saved.resume.proof?.reason||'sin_evidencia'});
-    const current=await firmaVerificada(page,saved.resume.draft,saved.photoCount,saved.resume.category,saved.resume.anteriores,saved.resume.proof.tipo,saved.resume.visuales).catch(()=>null);
+    const current=await firmaVerificada(page,saved.resume.draft,saved.photoCount,saved.resume.category,saved.resume.anteriores,saved.resume.proof.tipo,saved.resume.visuales,saved.resume.rastreo).catch(()=>null);
     if(!coincideFirma(current,saved.resume.proof)||!accepts(page.url())||!alive()){
       const d=falloFirma(current);return out('ficha','La ficha o sus fotos cambiaron después de verificarlas ('+d.detalle+'). No pulsé Siguiente ni Publicar.',{diagnosticoFicha:d.diagnosticoFicha});
     }
@@ -1353,7 +1358,7 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
   if (!expectedCity || !await selectMarketplaceCity(page, expectedCity, expected.city, sigue).catch(() => false)) return failCity();
   await etapaMonitor('ubicacion');
   if(saved.resume){
-    const current=await firmaVerificada(page,saved.resume.draft,saved.photoCount,saved.resume.category,saved.resume.anteriores,saved.resume.proof.tipo,saved.resume.visuales).catch(()=>null);
+    const current=await firmaVerificada(page,saved.resume.draft,saved.photoCount,saved.resume.category,saved.resume.anteriores,saved.resume.proof.tipo,saved.resume.visuales,saved.resume.rastreo).catch(()=>null);
     if(!coincideFirma(current,saved.resume.proof)||!sigue()){
       const d=falloFirma(current);return out('ficha','La ficha o sus fotos cambiaron al confirmar ubicación ('+d.detalle+'). No pulsé Siguiente ni Publicar.',{diagnosticoFicha:d.diagnosticoFicha});
     }
