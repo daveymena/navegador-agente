@@ -526,7 +526,10 @@ async function fotoVisualDocumento(page,expected,anteriores,visuales,rastreo){
       // adjunto (blob/data) sí permite comprobar el archivo completo.
       sample=await muestraCssLocalConControl(page,elementos[0],visuales[i]);
       if(!sample)sample=await muestraAdjuntoRemotoCompleto(page,elementos[0],visuales[i],rastreo,fotosVisibles);
-      if(!sample)sample=await muestraAdjuntoVisibleMarketplace(page,elementos[0],visuales[i]);
+      // Una capa hermana dudosa o crop contradicho no se convierte en
+      // una prueba alternativa: la evidencia nueva exige ambas comprobaciones.
+      const contradiccionRemota=/^https:\/\//i.test(elementos[0].src)&&/^(?:dom_crop_|dom_hit_hermano|dom_superpuesto_pintura)/.test(rastreo?.diagnostico(elementos[0].src)||'');
+      if(!sample&&!contradiccionRemota)sample=await muestraAdjuntoVisibleMarketplace(page,elementos[0],visuales[i]);
     }
     if(!sample){
       // Solo clase del origen, nunca URL o datos de la imagen. Permite
