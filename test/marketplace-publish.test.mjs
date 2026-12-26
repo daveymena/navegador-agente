@@ -284,3 +284,53 @@ test("reconciliación de solo lectura exige baseline anterior, owner, fecha y ú
   }
  }finally{await t.close()}
 });
+
+const ownSearch=(ids,{city="Cali",link=true,empty="No hay resultados",busy=false}={})=>{
+ const data=ids.map(id=>({id,review:id!=="111",date:id==="111"?"Publicado el 01/01":"Publicado hoy"}));
+ return '<!doctype html><meta charset=utf-8><main><h1>Tus anuncios</h1><label>Buscar publicaciones<input type=search aria-label="Buscar publicaciones" id=s></label><section id=results></section></main><script>'+
+ 'const records='+JSON.stringify(data)+';const opts='+JSON.stringify({city,link,empty,busy})+';const root=document.querySelector("#results");const field=document.querySelector("#s");'+
+ 'function render(){if(field.value!=="Peluche de prueba"){root.innerHTML=Array.from({length:80},()=>"<p>Otro producto</p>").join("");return;}if(opts.busy){root.innerHTML="<p>Cargando</p>";return;}root.innerHTML=records.length?records.map(r=>"<article>"+(r.review?"<p>Esta publicación se está revisando</p>":"")+"<h2 onclick=detail("+r.id+")>Peluche de prueba</h2><p>$ 89 000</p><p>Disponible · "+r.date+"</p><button>Marcar como agotado</button><button>Promocionar publicación</button></article>").join(""):"<p>"+opts.empty+"</p>";}'+
+ 'function detail(id){const r=records.find(x=>Number(x.id)===id);const el=document.createElement("div");el.setAttribute("role","dialog");el.innerHTML="<h2>Tu publicación</h2><h3>Peluche de prueba</h3><p>$ 89 000 · Disponible · "+opts.city+"</p><p>Publicado en 1 lugar</p>"+(r.review?"<p>Esta publicación se está revisando</p><p>Publicación: hace 1 segundos</p>":"")+(opts.link?"<a href=/marketplace/item/"+id+">Ver publicación</a>":"")+"<button onclick=this.parentElement.remove()>Cerrar</button>";document.body.append(el);}field.addEventListener("input",render);render();</script>';
+};
+test("búsqueda propia larga, tarjeta sin enlace y detalle con ID antes/después", {skip},async()=>{
+ const t=await setup("linked-new-review"),ledger=memLedger(),origin=new URL(t.page.url()).origin;
+ try{
+  const previo=await t.page.context().newPage();
+  let queries=0;
+  await previo.route(origin+"/marketplace/you/selling",async route=>{
+   queries++;const published=t.page.url().includes("/you/selling");
+   return route.fulfill({contentType:"text/html",body:ownSearch(published?["111","222"]:["111"])});
+  });
+  await previo.goto(origin+"/marketplace/you/selling");
+  // No accessible anchors until exact owner detail; initial list is long.
+  assert.equal(await previo.locator("a[href]").count(),0);
+  const r=await publishMarketplaceDraft(t.page,exp(),{accepts:t.accepts,fixtureOrigin:origin,ledger,owner:17,waitMs:6000});
+  assert.equal(r.estado,"en_revision",JSON.stringify(r));assert.equal(r.listingId,"222");
+  const stored=ledger.get("turno-abc123:429");assert.deepEqual(stored.baselinePropio.ids,["111"]);assert.equal(stored.baselinePropio.metodo,"busqueda_propietario");assert.equal(queries,2);
+ }finally{await t.close()}
+});
+test("búsqueda ignora detalle sin link o con ciudad ajena y no inventa lista vacía", {skip},async()=>{
+ const t=await setup("seller"),origin=new URL(t.page.url()).origin;
+ try{
+  const previo=await t.page.context().newPage();let fixture="";await previo.route(origin+"/marketplace/you/selling",r=>r.fulfill({contentType:"text/html",body:fixture}));
+  for(const [ids,opts] of [[["111"],{link:false}],[["111"],{city:"Bogotá"}],[[],{empty:""}],[["111"],{busy:true}]]){
+   fixture=ownSearch(ids,opts);await previo.goto(origin+"/marketplace/you/selling");assert.equal(await baselineReciboPropio(t.page,exp(),origin),null,JSON.stringify({ids,opts}));
+  }
+  fixture=ownSearch([]);await previo.goto(origin+"/marketplace/you/selling");const base=await baselineReciboPropio(t.page,exp(),origin);assert.deepEqual(base?.ids,[]);assert.equal(base?.metodo,"busqueda_propietario");
+ }finally{await t.close()}
+});
+test("intento firmado sin lista anterior no declara éxito por tarjeta/toast sin ID nuevo",{skip},async()=>{
+ const t=await setup("generic-valid"),ledger=memLedger(),origin=new URL(t.page.url()).origin;
+ try{
+  const r=await publishMarketplaceDraft(t.page,exp(),{accepts:t.accepts,fixtureOrigin:origin,ledger,owner:17,waitMs:1000});
+  assert.equal(r.estado,"incierto");const row=ledger.get("turno-abc123:429");assert.equal(row.requiereIdentidadPropia,true);assert.equal(row.baselinePropio,undefined);assert.equal((await consultarReciboMarketplace(t.page,exp(),{ledger,owner:17,fixtureOrigin:origin})).confirmado,false);
+ }finally{await t.close();}
+});
+test("recibo directo firmado con URL y detalle de éxito conserva confirmación aunque no exista lista previa",{skip},async()=>{
+ const t=await setup("ok"),ledger=memLedger(),origin=new URL(t.page.url()).origin;
+ try{
+  const r=await publishMarketplaceDraft(t.page,exp(),{accepts:t.accepts,fixtureOrigin:origin,ledger,owner:17,waitMs:2000});
+  assert.equal(r.estado,"publicada",JSON.stringify(r));assert.equal(r.listingId,"123456");
+  const row=ledger.get("turno-abc123:429");assert.equal(row.baselinePropio,undefined);assert.equal((await consultarReciboMarketplace(t.page,exp(),{ledger,owner:17,fixtureOrigin:origin})).confirmado,true);
+ }finally{await t.close();}
+});

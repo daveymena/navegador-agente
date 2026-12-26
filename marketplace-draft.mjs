@@ -1264,15 +1264,138 @@ export async function instantaneaRecibosPropios(page, expected, fixtureOrigin){
  for(const x of raw){const item=marketplaceItemIdentity(x.url,fixtureOrigin);if(!item||cards.some(a=>a.listingId===item.listingId))return null;cards.push({...item,date:x.date,review:x.review===true});}
  return cards;
 }
-export async function baselineReciboPropio(page,expected,fixtureOrigin,now=()=>new Date().toISOString()){
+// Search only a dedicated, already-open own seller tab. Never click an
+// action button on a listing. Results must be complete after the exact search;
+// an unknown result/card/detail invalidates the entire snapshot.
+const SEARCH_LISTINGS=/^(?:buscar (?:tus )?(?:anuncios|publicaciones|art[ií]culos)|search (?:your )?listings)$/i;
+async function scopeBuscadorPropio(page,expected,fixtureOrigin){
+ if(!rutaVentaPropia(page.url(),fixtureOrigin))return null;
+ const scope=page.locator('main,[role=main]').filter({visible:true});
+ if(await scope.count()!==1||!/(?:^|\n)(?:tus anuncios|tus publicaciones|your listings)(?:\n|$)/i.test(await scope.innerText().catch(()=>' ')))return null;
+ const fields=scope.getByRole('searchbox',{name:SEARCH_LISTINGS}).or(scope.getByRole('textbox',{name:SEARCH_LISTINGS})).or(scope.getByPlaceholder(SEARCH_LISTINGS)).filter({visible:true});
+ return await fields.count()===1?{scope,field:fields.first()}:null;
+}
+async function tarjetasBusquedaPropia(page,expected){
+ return page.evaluate(({title,price})=>{
+  const norm=v=>String(v||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toLowerCase().replace(/\s+/g,' ');
+  const visible=e=>!!e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden';
+  const mains=[...document.querySelectorAll('main,[role=main]')].filter(visible);
+  if(mains.length!==1)return null;
+  const root=mains[0],text=root.innerText||'';
+  if(!/^(?:tus anuncios|tus publicaciones|your listings)$/im.test(text)||
+    /(?:ver m[aá]s|cargar m[aá]s|show more|load more|siguiente|next page|cargando|loading)/i.test(text)||
+    [...document.querySelectorAll('[role=dialog],[aria-modal=true],[aria-busy=true]')].some(visible)||
+    document.documentElement.scrollHeight>innerHeight+5||
+    [...root.querySelectorAll('*')].some(e=>visible(e)&&['auto','scroll'].includes(getComputedStyle(e).overflowY)&&e.scrollHeight>e.clientHeight+5))return null;
+  const wanted=norm(title),items=[...root.querySelectorAll('*')].filter(e=>visible(e)&&norm(e.innerText)===wanted&&!Array.from(e.children).some(c=>visible(c)&&norm(c.innerText)===wanted));
+  // A stale/unfiltered list can contain the exact title as well. Every own
+  // card control must belong to an exact-title match, not another result.
+  const allControls=[...root.querySelectorAll('button,[role=button]')].filter(visible).map(c=>norm(c.innerText||c.getAttribute('aria-label')));
+  if(allControls.filter(x=>x==='marcar como agotado'||x==='mark as sold').length!==items.length||
+    allControls.filter(x=>x==='promocionar publicacion'||x==='boost listing').length!==items.length)return null;
+  if(/(?:mostrando|showing)\s+\d+\s+(?:de|of)\s+\d+/i.test(text))return null;
+  // No implicit empty result: the application must explicitly report no matches.
+  if(!items.length)return /^(?:no hay resultados|no se encontraron (?:anuncios|publicaciones|resultados)|no results found|no listings found)[.!]?$/im.test(text)?[]:null;
+  if(items.length>5)return null;
+  const hits=[];
+  for(const leaf of items){
+   let e=leaf,match=null;
+   for(let i=0;e&&e!==root&&i<12;i++,e=e.parentElement){
+    const ls=(e.innerText||'').split(/\r?\n/).map(l=>l.trim()).filter(Boolean),ns=ls.map(norm),index=ns.indexOf(wanted);
+    if(ns.filter(x=>x===wanted).length!==1||ls.join(' ').length>1600)break;
+    const p=ls[index+1]||'',date=ls[index+2]||'';
+    if(!/^\$\s*\d+(?:[ .]\d{3})*(?:\s*COP)?$/i.test(p)||Number(p.replace(/\D/g,''))!==price||!/^disponible · publicad[oa] /i.test(norm(date)))continue;
+    const controls=[...e.querySelectorAll('button,[role=button]')].filter(visible).map(c=>norm(c.innerText||c.getAttribute('aria-label')));
+    if(controls.filter(x=>x==='marcar como agotado'||x==='mark as sold').length!==1||controls.filter(x=>x==='promocionar publicacion'||x==='boost listing').length!==1||ns.some(l=>/^(?:borrador|draft|vendido|sold)$/.test(l)))continue;
+    // A title inside an action control is not a safe detail opener.
+    const control=leaf.closest('button,[role=button],a[href]');
+    if(control&&control!==leaf&&!control.contains(e)&&norm(control.innerText)!==wanted)continue;
+    const review=ns.some(l=>/^(?:esta publicacion se esta revisando|esta publicacion esta en revision)[.!]?$/.test(l));
+    match={date,review};break;
+   }
+   if(!match)return null;hits.push(match);
+  }
+  return hits;
+ },{title:expected.title,price:expected.price}).catch(()=>null);
+}
+async function identidadDetallePropio(page,expected,fixtureOrigin){
+ const detail=await page.evaluate(({title,price,city})=>{
+  const norm=v=>String(v||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toLowerCase().replace(/\s+/g,' ');
+  const visible=e=>!!e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden';
+  const heads=[...document.querySelectorAll('body *')].filter(e=>visible(e)&&norm(e.innerText)==='tu publicacion'&&!Array.from(e.children).some(c=>visible(c)&&norm(c.innerText)==='tu publicacion'));
+  if(heads.length!==1)return null;
+  for(let e=heads[0],i=0;e&&e!==document.body&&i<14;i++,e=e.parentElement){
+   const raw=e.innerText||'';if(raw.length>3000)break;
+   const lines=raw.split(/\r?\n/).map(norm).filter(Boolean);
+   const p=lines.filter(l=>/^\$\s*\d+(?:[ .]\d{3})* · disponible · /.test(l));
+   if(lines.filter(l=>l===norm(title)).length!==1||p.length!==1||!lines.includes('publicado en 1 lugar'))continue;
+   const parts=p[0].split(' · ');
+   if(parts.length!==3||Number(parts[0].replace(/\D/g,''))!==price||parts[2]!==norm(city))return null;
+   const urls=[...new Set([...e.querySelectorAll('a[href]')].filter(visible).map(a=>a.href).filter(h=>/\/marketplace\/item\/\d+\/?(?:[?#]|$)/.test(h)))];
+   return {urls,review:lines.some(l=>/^(?:esta publicacion se esta revisando|esta publicacion esta en revision)[.!]?$/.test(l)),
+     age:lines.find(l=>/^publicacion: hace /.test(l))||null};
+  }
+  return null;
+ },{title:expected.title,price:expected.price,city:expected.city}).catch(()=>null);
+ if(!detail)return null;
+ const ids=[...detail.urls.map(u=>marketplaceItemIdentity(u,fixtureOrigin)),marketplaceItemIdentity(page.url(),fixtureOrigin)].filter(Boolean);
+ const unique=[...new Map(ids.map(x=>[x.listingId,x])).values()];
+ return unique.length===1?{...unique[0],review:detail.review,age:detail.age}:null;
+}
+async function buscarRecibosPropios(page,expected,fixtureOrigin,{alive=()=>true,refresh=false}={}){
+ if(!alive()||!rutaVentaPropia(page.url(),fixtureOrigin))return null;
+ if(refresh)try{await page.reload({waitUntil:'domcontentloaded',timeout:3000});}catch{return null;}
+ const buscador=await scopeBuscadorPropio(page,expected,fixtureOrigin);if(!buscador||!alive())return null;
+ try{await buscador.field.fill(expected.title,{timeout:1500});await buscador.field.press('Enter',{timeout:1500});}catch{return null;}
+ // Wait for the explicitly filtered list to settle rather than use a stale
+ // response. Two identical observations, no spinner and exact search value.
+ const end=Date.now()+2200;let cards=null,prev=null,repeats=0;
+ while(Date.now()<end&&alive()&&rutaVentaPropia(page.url(),fixtureOrigin)){
+  if(await buscador.field.inputValue().catch(()=>null)!==expected.title)return null;
+  const next=await tarjetasBusquedaPropia(page,expected),str=JSON.stringify(next);
+  repeats=next!==null&&str===prev?repeats+1:0;prev=str;
+  if(repeats>=4){cards=next;break;}
+  await new Promise(r=>setTimeout(r,160));
+ }
+ if(!cards)return null;
+ const address=page.url(),out=[],deadline=Date.now()+9000;
+ for(let index=0;index<cards.length;index++){
+  if(Date.now()>deadline||!alive()||page.url()!==address||JSON.stringify(await tarjetasBusquedaPropia(page,expected))!==JSON.stringify(cards))return null;
+  const titles=buscador.scope.getByText(expected.title,{exact:true}).filter({visible:true});
+  if(await titles.count()!==cards.length)return null;
+  try{await titles.nth(index).click({timeout:1200});}catch{return null;}
+  let d=null;const until=Date.now()+1300;
+  while(Date.now()<until&&alive()){d=await identidadDetallePropio(page,expected,fixtureOrigin);if(d)break;await new Promise(r=>setTimeout(r,100));}
+  if(!d||out.some(x=>x.listingId===d.listingId)||d.review!==cards[index].review)return null;
+  out.push({...d,date:cards[index].date});
+  // Only close the own listing modal; never click other controls or tabs.
+  if(page.url()===address){
+   const dialog=page.locator('[role=dialog],[aria-modal=true]').filter({visible:true});
+   if(await dialog.count()!==1)return null;
+   const close=dialog.getByRole('button',{name:/^(cerrar|close)$/i}).filter({visible:true});
+   if(!alive()||await close.count()!==1)return null;
+   try{await close.click({timeout:1200});}catch{return null;}
+  }else if(marketplaceItemIdentity(page.url(),fixtureOrigin)&&alive()){
+   try{await page.goBack({waitUntil:'domcontentloaded',timeout:2500});}catch{return null;}
+  }else return null;
+ }
+ if(Date.now()>deadline||!alive()||page.url()!==address||JSON.stringify(await tarjetasBusquedaPropia(page,expected))!==JSON.stringify(cards))return null;
+ return out;
+}
+export async function baselineReciboPropio(page,expected,fixtureOrigin,now=()=>new Date().toISOString(),alive=()=>true){
  const candidates=(page?.context?.().pages?.()||[]).filter(p=>p!==page&&!p.isClosed()&&rutaVentaPropia(p.url(),fixtureOrigin));
  if(candidates.length!==1)return null;
  const at=now();
- const cards=await Promise.race([instantaneaRecibosPropios(candidates[0],expected,fixtureOrigin),new Promise(r=>setTimeout(()=>r(null),1200))]);
- if(!cards||!rutaVentaPropia(candidates[0].url(),fixtureOrigin))return null;
- return {at,ids:cards.map(c=>c.listingId).sort()};
+ const tieneBuscador=await scopeBuscadorPropio(candidates[0],expected,fixtureOrigin);
+ const cards=tieneBuscador?null:await Promise.race([instantaneaRecibosPropios(candidates[0],expected,fixtureOrigin),new Promise(r=>setTimeout(()=>r(null),1200))]);
+ if(cards&&rutaVentaPropia(candidates[0].url(),fixtureOrigin))return {at,ids:cards.map(c=>c.listingId).sort()};
+ if(!alive())return null;
+ let buscados=null;
+ try{buscados=await buscarRecibosPropios(candidates[0],expected,fixtureOrigin,{alive});}catch{}
+ finally{if(alive()&&!page.isClosed())await page.bringToFront().catch(()=>{});}
+ return buscados?{at:now(),ids:buscados.map(c=>c.listingId).sort(),metodo:'busqueda_propietario'}:null;
 }
-export async function nuevoReciboPropio(page,expected,receipt,fixtureOrigin,observadoAt){
+export async function nuevoReciboPropio(page,expected,receipt,fixtureOrigin,observadoAt,alive=null){
  const b=receipt?.baselinePropio,at=receipt?.intentoAt;
  const tiempoBase=Date.parse(b?.at),tiempoClic=Date.parse(at),tiempoObs=Date.parse(observadoAt);
  // The bound ledger records the snapshot before the only final click.
@@ -1281,7 +1404,13 @@ export async function nuevoReciboPropio(page,expected,receipt,fixtureOrigin,obse
  if(!b||!Array.isArray(b.ids)||b.ids.length>30||b.ids.some(x=>!/^\d+$/.test(String(x)))||
     ![tiempoBase,tiempoClic,tiempoObs].every(Number.isFinite)||tiempoClic-tiempoBase<0||tiempoClic-tiempoBase>5000||
     tiempoObs-tiempoClic<0||tiempoObs-tiempoClic>120000)return null;
- const now=await instantaneaRecibosPropios(page,expected,fixtureOrigin);
+ let now;
+ if(b.metodo==='busqueda_propietario'){
+  const tabs=(page.context().pages()||[]).filter(p=>p!==page&&!p.isClosed()&&rutaVentaPropia(p.url(),fixtureOrigin));
+  if(tabs.length!==1||!alive||!alive())return null;
+  try{now=await buscarRecibosPropios(tabs[0],expected,fixtureOrigin,{alive,refresh:true});}catch{}
+  finally{if(alive()&&!page.isClosed())await page.bringToFront().catch(()=>{});}
+ }else now=await instantaneaRecibosPropios(page,expected,fixtureOrigin);
  if(!now)return null;
  if(b.ids.some(id=>!now.some(c=>c.listingId===id)))return null;
  const novedades=now.filter(c=>!b.ids.includes(c.listingId));
@@ -1291,6 +1420,13 @@ export async function nuevoReciboPropio(page,expected,receipt,fixtureOrigin,obse
  // consistent with original click. Day-only date without baseline is not
  // sufficient; unrelated same-day cards were captured in the baseline.
  if(!c.review||!fechaPublicacionReciente(c.date,at,observadoAt))return null;
+ if(b.metodo==='busqueda_propietario'){
+  const m=/^publicacion: hace (?:aproximadamente )?(un|una|\d{1,3}) (segundos?|minutos?)$/.exec(c.age||'');
+  if(!m)return null;
+  const age=(/^\d+$/.test(m[1])?Number(m[1]):1)*(m[2].startsWith('min')?60:1),elapsed=(tiempoObs-tiempoClic)/1000;
+  const precision=m[2].startsWith('min')?45:3;
+  if(age+precision<elapsed||age-precision>elapsed+30)return null;
+ }
  return {url:c.url,listingId:c.listingId,evidencia:'Nueva identidad exacta en lista propia, comparada con prueba anterior al clic'};
 }
 // Modal de la ficha ya abierta: lectura solamente. El título, precio,
@@ -1350,7 +1486,7 @@ export async function consultarReciboMarketplace(page, expected, {ledger, owner,
   let url;try{url=new URL(page.url());}catch{return none();}
   if((url.origin!=='https://www.facebook.com'&&url.origin!==fixtureOrigin)||!SELLER_LIST_URL.test(url.pathname))return none();
   if(bound&&receipt.baselinePropio){const nuevo=await nuevoReciboPropio(page,expected,receipt,fixtureOrigin,now());if(nuevo)return {confirmado:true,estado:'en_revision',...nuevo,intentoAt:at};}
-  const card=bound&&receipt.toastFresco===true?await tarjetaRevisionSinEnlace(page,expected,at,now(),{toastFresco:true}):null;
+  const card=bound&&receipt.requiereIdentidadPropia!==true&&receipt.baselinePropio?.metodo!=='busqueda_propietario'&&receipt.toastFresco===true?await tarjetaRevisionSinEnlace(page,expected,at,now(),{toastFresco:true}):null;
   if(card)return {confirmado:true,estado:'en_revision',evidencia:'Recibo de toast fresco y tarjeta exacta del día',intentoAt:at};
   // El recibo histórico no guardaba el aviso. No se convierte automáticamente
   // en éxito por una tarjeta posterior: el usuario puede revisar el detalle.
@@ -1545,10 +1681,12 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
       await etapaMonitor(null);
       // Anotar ANTES de pulsar: si algo falla después, jamás se repite.
       baseline = await bodyText(page);
-      if(Number.isSafeInteger(owner)&&owner>0)baselinePropio=await baselineReciboPropio(page,expected,fixtureOrigin,now);
+      if(Number.isSafeInteger(owner)&&owner>0)baselinePropio=await baselineReciboPropio(page,expected,fixtureOrigin,now,sigue);
+      // The dedicated seller search cannot authorize a changed form.
+      if(!sigue()||!await verifiedMarketplaceCity(page,expectedCity,paso>0).catch(()=>false))return failCity();
       intentoAt = now();
       if (!exactToastIn(baseline)) await iniciarObservacionToast(page,tokenToast);
-      try { ledger.set(key, { estado: 'intentando', at: intentoAt, intentoAt, productId:expected.productId, title:expected.title, price:expected.price, city:expected.city, owner, ...(baselinePropio?{baselinePropio}:{}) }); }
+      try { ledger.set(key, { estado: 'intentando', at: intentoAt, intentoAt, productId:expected.productId, title:expected.title, price:expected.price, city:expected.city, owner, requiereIdentidadPropia:Number.isSafeInteger(owner)&&owner>0, ...(baselinePropio?{baselinePropio}:{}) }); }
       catch { await cerrarObservacionToast(page,tokenToast); return out('registro_no_disponible', 'No pude guardar el intento para evitar duplicados. No pulsé Publicar.'); }
       if (!sigue()) { saved.resume?.rastreo?.cerrar(); await cerrarObservacionToast(page,tokenToast); return out('formulario','El control cambió antes del clic. No pulsé Publicar.'); }
       await pub.loc.click({ timeout: 4000 }).catch(() => {});
@@ -1571,10 +1709,10 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
 
   // A partir de aquí ya se pulsó Publicar: solo se observa. Nunca se vuelve a pulsar.
   const deadline = Date.now() + waitMs;
-  let estado = 'incierto', evidencia = '', errorVisto = '';
+  let estado = 'incierto', evidencia = '', errorVisto = '', consultaBusquedaHecha=false;
   const guardarResultado = (value) => {
     // La reserva ya quedó guardada antes del clic; si falla esta actualización, no se pierde.
-    try { ledger.set(key, { intentoAt, productId:expected.productId, title:expected.title, price:expected.price, city:expected.city, owner, toastFresco, ...(baselinePropio?{baselinePropio}:{}), ...value }); } catch {}
+    try { ledger.set(key, { intentoAt, productId:expected.productId, title:expected.title, price:expected.price, city:expected.city, owner, requiereIdentidadPropia:Number.isSafeInteger(owner)&&owner>0, toastFresco, ...(baselinePropio?{baselinePropio}:{}), ...value }); } catch {}
   };
   while (Date.now() < deadline) {
     await new Promise(r => setTimeout(r, 150));
@@ -1591,11 +1729,13 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
     const sellerList = SELLER_LIST_URL.test(pathname);
     const card = sellerList ? await anuncioEnListado(page, expected.title, fixtureOrigin) : null;
     const errNow = PUBLISH_ERROR.exec(after);
-    if(sellerList&&baselinePropio&&!errNow){
-      const nuevo=await nuevoReciboPropio(page,expected,{baselinePropio,intentoAt},fixtureOrigin,now());
+    if(sellerList&&baselinePropio&&!errNow&&(!consultaBusquedaHecha||baselinePropio.metodo!=='busqueda_propietario')){
+      consultaBusquedaHecha=true;
+      const nuevo=await nuevoReciboPropio(page,expected,{baselinePropio,intentoAt},fixtureOrigin,now(),alive);
       if(nuevo){guardarResultado({estado:'en_revision',...nuevo,at:now()});await cerrarObservacionToast(page,tokenToast);return {ready:true,published:true,estado:'en_revision',...nuevo,step:'en_revision'};}
     }
 
+    if(sellerList&&Number.isSafeInteger(owner)&&owner>0)continue;
     if (sellerList && toastFresco && !errNow && await tarjetaRevisionSinEnlace(page,expected,intentoAt,now(),{toastFresco:true})) {
       const evidencia = 'Anuncio publicado · tarjeta exacta con revisión y fecha de hoy';
       guardarResultado({estado:'en_revision',evidencia,at:now()});
