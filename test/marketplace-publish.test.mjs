@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { chromium } from 'playwright';
-import { prepareMarketplaceDraft, publishMarketplaceDraft } from '../marketplace-draft.mjs';
+import { prepareMarketplaceDraft, publishMarketplaceDraft, consultarReciboMarketplace, baselineReciboPropio, nuevoReciboPropio, instantaneaRecibosPropios } from '../marketplace-draft.mjs';
 
 // Facebook simulado: paso 1 (ficha + Siguiente) -> paso 2 (Publicar) -> éxito / error / sin respuesta.
 const page1 = mode => '<!doctype html><meta charset=utf-8><title>Crear publicación</title><body>' +
@@ -20,6 +20,7 @@ const page1 = mode => '<!doctype html><meta charset=utf-8><title>Crear publicaci
   'function publicar(){const mode=' + JSON.stringify(mode) + ';setTimeout(()=>{' +
   ' if(mode==="ok"){history.pushState({},"","/marketplace/item/123456");document.body.innerHTML="<main><h1>Peluche de prueba</h1><p>Tu anuncio se publicó en Marketplace.</p></main>";}' +
   ' else if(mode==="seller"){history.pushState({},"","/marketplace/you/selling");document.getElementById("res").innerHTML="<h2>Peluche de prueba</h2><p>Publicación publicada</p><article>Otro anuncio: pendiente de revisión.</article>";}' +
+  ' else if(mode==="linked-new-review"){history.pushState({},"","/marketplace/you/selling");document.body.innerHTML="<main><h1>Tus anuncios</h1><article><p>Esta publicación se está revisando</p><h2>Peluche de prueba</h2><p>$ 89 000</p><p>Disponible · Publicado hoy</p><a href=/marketplace/item/222>Ver anuncio</a><button>Marcar como agotado</button><button>Promocionar publicación</button></article><article><h2>Peluche de prueba</h2><p>$ 89 000</p><p>Disponible · Publicado hoy</p><a href=/marketplace/item/111>Ver anuncio</a><button>Marcar como agotado</button><button>Promocionar publicación</button></article></main>";}' +
   ' else if(mode==="seller-review"){history.pushState({},"","/marketplace/you/selling");document.getElementById("res").innerHTML="<article><h2>Peluche de prueba</h2><p>Publicación publicada</p><p>Esta publicación se está revisando.</p><a href=/marketplace/item/123456>Ver anuncio</a></article>";}' +
   ' else if(mode.startsWith("generic")){history.pushState({},"","/marketplace/you/selling");const title=mode==="generic-wrong-title"?"Otro título":"Peluche de prueba";const price=mode==="generic-wrong-price"?"$ 90 000":"$ 89 000";const date=mode==="generic-old"?"Publicado el 01/01":mode==="generic-utc"?"Publicado el 25/12":"Publicado hoy";const badge=mode==="generic-wrong-badge"?"Borrador":"Esta publicación se está revisando.";const card="<div class=fb-card><div>"+badge+"</div><div><span>"+title+"</span></div><div>"+price+"</div><div>Disponible · "+date+"</div><div>Publicado en Marketplace · 0 clics en la publicación</div><div><button>Marcar como agotado</button><button>Promocionar publicación</button><button>Compartir</button></div></div>";document.body.innerHTML="<div id=seller>"+card+(mode==="generic-duplicate"?card:"")+"</div>";if(mode!=="generic-no-toast"){const toast=document.createElement("div");toast.id="toast";toast.innerText="Anuncio publicado";document.body.append(toast);setTimeout(()=>toast.remove(),90);}}' +
   ' else if(mode==="review"){history.pushState({},"","/marketplace/item/123456");document.body.innerHTML="<main><h1>Peluche de prueba</h1><p>Tu publicación está en revisión.</p></main>";}' +
@@ -249,4 +250,37 @@ test('Cali con departamento verificado en campo y vista previa no reescribe ni e
   assert.equal(r.published,true,JSON.stringify(r));
   assert.equal(await t.page.evaluate(()=>window.cityWrites),0);
  }finally{await t.close();}
+});
+
+const ownList=(ids,{price="$ 89 000",review=true,link=true,date="Publicado hoy",heading="Tus anuncios"}={}) =>
+  '<main><h1>'+heading+'</h1>'+ids.map(id=>'<article>'+(review?'<p>Esta publicación se está revisando</p>':'')+'<h2>Peluche de prueba</h2><p>'+price+'</p><p>Disponible · '+date+'</p>'+(link?'<a href="/marketplace/item/'+id+'">Ver anuncio</a>':'')+'<button>Marcar como agotado</button><button>Promocionar publicación</button></article>').join('')+'</main>';
+test("un clic: nueva identidad exacta frente a lista propia anterior, sin toast", {skip},async()=>{
+ const t=await setup("linked-new-review"),ledger=memLedger(),origin=new URL(t.page.url()).origin;
+ try{
+  const previo=await t.page.context().newPage();
+  await previo.goto(origin+"/marketplace/you/selling");await previo.setContent(ownList(["111"],{review:false}));
+  const before=await baselineReciboPropio(t.page,exp(),origin);assert.deepEqual(before?.ids,["111"]);
+  const r=await publishMarketplaceDraft(t.page,exp(),{accepts:t.accepts,fixtureOrigin:origin,ledger,owner:17,waitMs:3500});
+  assert.equal(r.estado,"en_revision",JSON.stringify(r));assert.equal(r.listingId,"222");
+  const receipt=ledger.get("turno-abc123:429");assert.equal(receipt.owner,17);assert.deepEqual(receipt.baselinePropio.ids,["111"]);
+  assert.equal((await consultarReciboMarketplace(t.page,exp(),{ledger,owner:17,fixtureOrigin:origin})).url,origin+"/marketplace/item/222/");
+  const replay=await publishMarketplaceDraft(t.page,exp(),{accepts:t.accepts,fixtureOrigin:origin,ledger,owner:17,waitMs:500});
+  assert.equal(replay.repetido,true);assert.equal(replay.listingId,"222");
+ }finally{await t.close()}
+});
+test("reconciliación de solo lectura exige baseline anterior, owner, fecha y único ID nuevo", {skip},async()=>{
+ const t=await setup("seller"),ledger=memLedger(),origin=new URL(t.page.url()).origin;
+ try{
+  await t.page.goto(origin+"/marketplace/you/selling");await t.page.setContent(ownList(["111","222"]));
+  const at=new Date(Date.now()-1000).toISOString(),baseAt=new Date(Date.now()-2000).toISOString();
+  const bound={estado:"incierto",intentoAt:at,productId:429,title:draft.title,price:draft.price,city:"Cali",owner:17,baselinePropio:{at:baseAt,ids:["111"]}};
+  const read=(r,owner=17)=>{ledger.set("turno-abc123:429",r);return consultarReciboMarketplace(t.page,exp(),{ledger,owner,fixtureOrigin:origin})};
+  assert.equal((await read(bound)).confirmado,true);
+  assert.equal((await read(bound,18)).confirmado,false);
+  assert.equal((await read({...bound,baselinePropio:undefined})).confirmado,false);
+  assert.equal((await read({...bound,baselinePropio:{at:new Date().toISOString(),ids:["111"]}})).confirmado,false);
+  for(const [ids,options] of [[["111","222","333"],{}],[["222"],{}],[["111"],{}],[["111","222"],{price:"$ 90 000"}],[["111","222"],{link:false}],[["111","222"],{review:false}],[["111","222"],{date:"Publicado el 01/01"}],[["111","222"],{heading:"Otro vendedor"}]]){
+   await t.page.setContent(ownList(ids,options));assert.equal((await read(bound)).confirmado,false,JSON.stringify({ids,options}));
+  }
+ }finally{await t.close()}
 });
