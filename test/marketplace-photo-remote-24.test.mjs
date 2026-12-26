@@ -294,3 +294,53 @@ for(const caso of ['pintada','media','filtro','borde','sombra','mezcla','mascara
   assert.equal(logs.some(x=>/https?:|base64|cdn|qa-[0-3]\.png|No datos|qa texto que nunca debe registrarse/i.test(x)),false);
  }finally{console.warn=warn;await browser.close()}
 });
+
+// Patrón observado en vivo #391: DIV hermano, sin rol, únicamente vínculo
+// al X y seis hits. El fixture no consulta Facebook ni realiza envíos.
+const colocarWrapperX=async(page,caso='correcto')=>{
+ await page.evaluate(caso=>{const o=new MutationObserver(()=>{for(const row of document.querySelectorAll('#gallery .row'))if(!row.querySelector('.control-wrap')){
+   const b=row.querySelector('.remove'),w=document.createElement('div');w.className='control-wrap';row.append(w);w.append(b);
+   if(caso==='rol')w.setAttribute('role','button');
+   if(caso==='ajeno'){const otra=document.createElement('button');otra.setAttribute('aria-label','Otro');Object.assign(otra.style,{position:'absolute',bottom:'0px',left:'0px',width:'2px',height:'2px',padding:'0px',border:'0px',background:'transparent'});w.append(otra);}
+   if(caso==='media'||caso==='media_control'){const canvas=document.createElement('canvas');canvas.width=canvas.height=5;(caso==='media'?w:b).append(canvas);}
+   // Calibrar sólo el fixture, antes de la prueba. El número de puntos
+   // depende del offset subpíxel del viewport/font del Chromium instalado.
+   if(caso==='correcto'){
+     const r=row.querySelector('.tile').getBoundingClientRect();let hallado=false;
+     for(let right=0;right<=6&&!hallado;right++)for(let top=0;top<=5&&!hallado;top++)for(let size=17;size<=22&&!hallado;size++){
+       Object.assign(b.style,{right:right+'px',top:top+'px',width:size+'px',height:size+'px'});let hits=0;
+       for(const x of [.06,.17,.28,.39,.5,.61,.72,.83,.94])for(const y of [.06,.17,.28,.39,.5,.61,.72,.83,.94])if(document.elementFromPoint(r.left+r.width*x,r.top+r.height*y)===w)hits++;
+       if(hits===6)hallado=true;
+     }
+   }
+ }});o.observe(document.querySelector('#gallery'),{childList:true});},caso);
+ await page.addStyleTag({content:'.control-wrap{position:absolute;top:0;right:0;width:31px;height:27px;z-index:3;background:transparent;pointer-events:auto}.control-wrap .remove{right:2px;top:4px;width:18px;height:18px}'+(caso==='pintura'?'.control-wrap{background:red}':caso==='centro'?'.control-wrap{width:56px;height:42px}':caso==='pseudo'?'.control-wrap::after{content:"";position:absolute;inset:0;background:red}':caso==='media'?'.control-wrap canvas{position:absolute;left:0;bottom:0}':'' )});
+};
+
+test('Intento 391: wrapper DIV neutro del X, dos fotos completas y crop independiente',{timeout:60000},async()=>{
+ const browser=await launch();try{
+  const page=await browser.newPage();const consultas=await ruta(page);await page.setContent(fixture());await colocarWrapperX(page);
+  let capturas=0;const captura=page.screenshot.bind(page);page.screenshot=o=>{capturas++;return captura(o)};
+  const prep=await prepareMarketplaceDraft(page,draft,files.slice(0,2),params);assert.equal(prep.ready,true,JSON.stringify(prep));assert.ok(capturas>=2);
+  const hits=await page.evaluate(()=>[...document.querySelectorAll('.row')].map(row=>{const e=row.querySelector('img'),w=row.querySelector('.control-wrap'),r=e.getBoundingClientRect();let n=0;for(const x of [.06,.17,.28,.39,.5,.61,.72,.83,.94])for(const y of [.06,.17,.28,.39,.5,.61,.72,.83,.94])if(document.elementFromPoint(r.left+r.width*x,r.top+r.height*y)===w)n++;return n}));
+  assert.deepEqual(hits,[6,6]);
+  assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'ready');
+  assert.equal((await publishMarketplaceDraft(page,{...draft,city:'Cali',aprobacion:'qa-wrapper-x-391'},{...params,ledger:{get:()=>null,set:()=>{throw Error('QA no publica')}}})).step,'registro_no_disponible');
+  await page.locator('#gallery').evaluate(e=>e.prepend(e.lastElementChild));assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'blocked');
+  await page.locator('#gallery').evaluate(e=>e.append(e.firstElementChild));assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'ready');
+  await page.locator('.control-wrap').first().evaluate(e=>e.style.background='red');assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'blocked');
+  await page.locator('.control-wrap').first().evaluate(e=>e.style.background='transparent');assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'ready');
+  await page.locator('#gallery img').first().evaluate(e=>e.replaceWith(e.cloneNode(true)));assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'blocked');
+  assert.deepEqual(await obs(page),[1,0,0]);assert.equal(consultas(),2);
+ }finally{await browser.close()}
+});
+for(const caso of ['pintura','centro','rol','ajeno','media','media_control','pseudo','captura_distinta','cuerpo_distinto'])test('Intento 391: bloquea wrapper X '+caso,{timeout:60000},async()=>{
+ const browser=await launch();try{
+  const page=await browser.newPage();const consultas=await ruta(page,(n,b)=>caso==='cuerpo_distinto'&&n===0?files[1].buffer:b);await page.setContent(fixture());await colocarWrapperX(page,caso);
+  if(caso==='captura_distinta'){const falso=await page.evaluate(()=>{const c=document.createElement('canvas');c.width=c.height=84;c.getContext('2d').fillRect(0,0,84,84);return c.toDataURL('image/png').split(',')[1]});page.screenshot=()=>Promise.resolve(Buffer.from(falso,'base64'));}
+  const prep=await prepareMarketplaceDraft(page,draft,files.slice(0,2),params);assert.equal(prep.ready,false,JSON.stringify(prep));
+  const razon={pintura:'dom_hit_hermano_fondo',centro:'dom_hit_hermano_vinculo_control',rol:'dom_hit_hermano_vinculo_control',ajeno:'dom_hit_hermano_vinculo_control',media:'dom_hit_hermano_vinculo_control',media_control:'dom_hit_hermano_vinculo_control',pseudo:'dom_hit_hermano_pseudo',captura_distinta:'dom_crop_diferente'}[caso];
+  if(razon)assert.equal(prep.evidenciaRespuesta,razon,JSON.stringify(prep));else assert.match(prep.diagnosticoFicha,/galeria|sin_evidencia|pixeles/);
+  assert.deepEqual(await obs(page),[1,0,0]);assert.equal(consultas(),2);
+ }finally{await browser.close()}
+});
