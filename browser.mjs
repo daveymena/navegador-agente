@@ -192,6 +192,7 @@ export class BrowserController {
     this.lastBrowserError = '';
     this.recovering = null;
     this.marketplaceLocationOpening = false;
+    this.metaAiOpening = false;
   }
 
   jobTimeoutMs() {
@@ -477,6 +478,8 @@ export class BrowserController {
     this.context = context;
     this.closed = false;
     context.on('page', page => {
+      // Exclusive Meta AI background target; never register or broadcast its URL/title.
+      if(this.metaAiOpening)return;
       this.registerPage(page, { activate: !this.marketplaceLocationOpening });
       this.sync();
     });

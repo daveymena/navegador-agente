@@ -1,3 +1,5 @@
+import { leerMetaAiAislada, resolverVistaMetaAi } from './meta-ai-tab.mjs';
+import { crearMonitorMetaAi, resolverMonitorMetaAi } from './meta-ai-monitor.mjs';
 import { createMarketplaceLedger } from './marketplace-ledger.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -56,7 +58,15 @@ function ventasCookie(req) {
   return token && ventasSessions.get(token) > Date.now() ? token : null;
 }
 
+let metaMonitor;
 async function ventasBridge(req, res, pathname) {
+  if(pathname==='/api/ventaspro/meta-ai-monitor'&&!req.headers.origin){
+    metaMonitor??=crearMonitorMetaAi({browser,occupied:()=>ventasActionRunning||!!state.activeTaskId||state.mode!=='agent',lock:()=>{ventasActionRunning=true;},unlock:()=>{ventasActionRunning=false;queueMicrotask(worker);}});
+    const input=await readBody(req,8192);
+    const r=await resolverMonitorMetaAi(input,{verify:verificarVentas,tenantId:ventasTenantId,enabled:req.method==='POST'&&process.env.VENTASPRO_NATIVE_PANEL==='1',monitor:metaMonitor});
+    res.setHeader('Cache-Control','private, no-store');return json(res,r.status,r.body);
+  }
+  if(metaMonitor?.activo()&&pathname!=='/api/ventaspro/session')return fail(res,409,'Cierra el Monitor Meta AI para usar el navegador.');
   if (req.method !== 'POST') return fail(res, 405, 'Método no permitido.');
   if (pathname === '/api/ventaspro/session') {
     if (!ventasOrigins.has(req.headers.origin) || !secureCookie(req)) return fail(res, 403, 'Origen no permitido.');
@@ -92,6 +102,12 @@ async function ventasBridge(req, res, pathname) {
     if(!grant||!Number.isSafeInteger(ventasTenantId)||ventasTenantId<1||grant.sub!==ventasTenantId||!identidadMonitorValida(grant.command))return fail(res,401,'Monitor no autorizado.');
     const {frame,diagnostico}=await monitorFicha.leer(grant.command,grant.sub,browser,state,ventasActionRunning);
     return json(res,200,{ok:!!frame,frame,diagnostico});
+  }
+  if(pathname==='/api/ventaspro/meta-ai-preview'&&!req.headers.origin){
+    const input=await readBody(req,8192);
+    const r=await resolverVistaMetaAi(input,{verify:verificarVentas,tenantId:ventasTenantId,enabled:process.env.VENTASPRO_NATIVE_PANEL==='1',
+      occupied:()=>ventasActionRunning||!!state.activeTaskId,lock:()=>{ventasActionRunning=true;},unlock:()=>{ventasActionRunning=false;queueMicrotask(worker);},read:()=>leerMetaAiAislada(browser)});
+    res.setHeader('Cache-Control','private, no-store');return json(res,r.status,r.body);
   }
   if (pathname === '/api/ventaspro/native-panel' && !req.headers.origin) {
     const input = await readBody(req, 12_288);
@@ -1357,6 +1373,7 @@ function openapiDocument() {
 
 async function internalRoutes(req, res, url, embedToken = null) {
   const pathname = url.pathname;
+  if(metaMonitor?.activo()&&(pathname.startsWith('/api/browser')||req.method==='POST'))return fail(res,409,'Cierra el Monitor Meta AI para usar el navegador.');
   if (req.method === 'GET' && pathname === '/api/state') return json(res, 200, publicState({ includeToken: !embedToken }));
   if (req.method === 'GET' && pathname === '/api/events') return sse(req, res, !embedToken, embedToken);
   if (embedToken && (pathname.startsWith('/api/settings') || pathname === '/api/history/clear')) return fail(res, 403, 'Disponible solo en el panel independiente.');
@@ -1513,6 +1530,7 @@ async function apiRoutes(req, res, url) {
     return res.end();
   }
   if (!apiAuthorized(req, url)) return json(res, 401, { error: 'No autorizado.' }, corsHeaders());
+  if(metaMonitor?.activo()&&(pathname.startsWith('/api/v1/browser')||req.method==='POST'))return json(res,409,{error:'Cierra el Monitor Meta AI para usar el navegador.'},corsHeaders());
 
   if (req.method === 'GET' && pathname === '/api/v1/openapi.json') {
     return json(res, 200, openapiDocument(), corsHeaders());
