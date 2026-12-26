@@ -1,3 +1,4 @@
+import { leerMetaAiAislada, resolverVistaMetaAi } from './meta-ai-tab.mjs';
 import { createMarketplaceLedger } from './marketplace-ledger.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -92,6 +93,12 @@ async function ventasBridge(req, res, pathname) {
     if(!grant||!Number.isSafeInteger(ventasTenantId)||ventasTenantId<1||grant.sub!==ventasTenantId||!identidadMonitorValida(grant.command))return fail(res,401,'Monitor no autorizado.');
     const {frame,diagnostico}=await monitorFicha.leer(grant.command,grant.sub,browser,state,ventasActionRunning);
     return json(res,200,{ok:!!frame,frame,diagnostico});
+  }
+  if(pathname==='/api/ventaspro/meta-ai-preview'&&!req.headers.origin){
+    const input=await readBody(req,8192);
+    const r=await resolverVistaMetaAi(input,{verify:verificarVentas,tenantId:ventasTenantId,enabled:process.env.VENTASPRO_NATIVE_PANEL==='1',
+      occupied:()=>ventasActionRunning||!!state.activeTaskId,lock:()=>{ventasActionRunning=true;},unlock:()=>{ventasActionRunning=false;queueMicrotask(worker);},read:()=>leerMetaAiAislada(browser)});
+    res.setHeader('Cache-Control','private, no-store');return json(res,r.status,r.body);
   }
   if (pathname === '/api/ventaspro/native-panel' && !req.headers.origin) {
     const input = await readBody(req, 12_288);
