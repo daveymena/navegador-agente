@@ -226,3 +226,58 @@ test('Intento 26: el clic sintético terminal libera el rastreo aunque la SPA no
   assert.deepEqual(await obs(page),[1,0,1]);
  }finally{await browser.close()}
 });
+
+// Reproduce la arquitectura de interacción, no afirma el DOM exacto de
+// Facebook. El intento #27 real dio dom_hit_hermano y las cuatro imágenes
+// resultaron correctas visualmente al publicarlas manualmente.
+const ponerCapasHermanas=async(page,clase='capa-neutra')=>{
+ await page.evaluate(clase=>{const obs=new MutationObserver(()=>{for(const row of document.querySelectorAll('#gallery .row'))if(!row.querySelector('.capa-neutra,.capa-pintada,.capa-media,.capa-ambigua')){
+   let el=clase==='capa-media'?document.createElement('canvas'):clase==='capa-ambigua'?new Image():document.createElement('div');
+   el.className=clase;el.setAttribute('role',clase==='capa-ambigua'?'img':'button');el.setAttribute('aria-label','Ver foto');
+   if(clase==='capa-media'){el.width=el.height=84;el.getContext('2d').fillRect(0,0,84,84);}
+   if(clase==='capa-ambigua')el.src='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nm/8AAAAASUVORK5CYII=';
+   row.append(el);
+ } });obs.observe(document.querySelector('#gallery'),{childList:true});},clase);
+ const css='.capa-neutra,.capa-pintada,.capa-media,.capa-ambigua{position:absolute;inset:0;z-index:1;pointer-events:auto;background:transparent;border:0;outline:0}.capa-pintada{background:rgba(255,0,0,.9)}.capa-media,.capa-ambigua{width:100%;height:100%}';
+ await page.addStyleTag({content:css});
+};
+
+test('Intento 27: capa hermana de interacción transparente, cuatro cuerpos y crops coinciden',{timeout:60000},async()=>{
+ const browser=await launch();
+ try{
+  const page=await browser.newPage();const consultas=await ruta(page);await page.setContent(fixture());await ponerCapasHermanas(page);
+  let capturas=0;const captura=page.screenshot.bind(page);page.screenshot=o=>{capturas++;return captura(o)};
+  const prep=await prepareMarketplaceDraft(page,draft,files,params);assert.equal(prep.ready,true,JSON.stringify(prep));assert.ok(capturas>=4);
+  assert.equal((await inspectMarketplaceDraft(page,draft,4,params)).state,'ready');
+  assert.equal((await publishMarketplaceDraft(page,{...draft,city:'Cali',aprobacion:'qa-hermana-27'},{...params,ledger:{get:()=>null,set:()=>{throw Error('QA no publica')}}})).step,'registro_no_disponible');
+  await page.locator('.capa-neutra').first().evaluate(e=>e.style.background='red');
+  assert.equal((await inspectMarketplaceDraft(page,draft,4,params)).state,'blocked');
+  await page.locator('.capa-neutra').first().evaluate(e=>e.style.background='transparent');
+  assert.equal((await inspectMarketplaceDraft(page,draft,4,params)).state,'ready');
+  await page.locator('#gallery img').first().evaluate(e=>e.replaceWith(e.cloneNode(true)));
+  assert.equal((await inspectMarketplaceDraft(page,draft,4,params)).state,'blocked');
+  assert.equal(consultas(),4);assert.deepEqual(await obs(page),[1,0,0]);
+ }finally{await browser.close()}
+});
+
+for(const caso of ['pintada','media','filtro','oculta','ambigua','captura_contradice'])test('Intento 27: no autoriza capa hermana '+caso,{timeout:60000},async()=>{
+ const browser=await launch(),logs=[],warn=console.warn;
+ try{
+  const page=await browser.newPage();const consultas=await ruta(page);await page.setContent(fixture());
+  await ponerCapasHermanas(page,['pintada','media','ambigua'].includes(caso)?'capa-'+caso:'capa-neutra');
+  if(caso==='filtro')await page.addStyleTag({content:'.capa-neutra{backdrop-filter:brightness(0)}'});
+  if(caso==='oculta')await page.addStyleTag({content:'.tile{opacity:.1}'});
+  if(caso==='captura_contradice'){
+    const falso=await page.evaluate(()=>{const c=document.createElement('canvas');c.width=c.height=84;c.getContext('2d').fillRect(0,0,84,84);return c.toDataURL('image/png').split(',')[1]});
+    page.screenshot=()=>Promise.resolve(Buffer.from(falso,'base64'));
+  }
+  console.warn=(...v)=>logs.push(v.join(' '));
+  const prep=await prepareMarketplaceDraft(page,draft,files,params);assert.equal(prep.ready,false,JSON.stringify(prep));
+  if(caso!=='ambigua'){
+    const motivo={pintada:'dom_hit_hermano',media:'dom_hit_hermano',filtro:'dom_hit_hermano',oculta:'dom_oculto',captura_contradice:'dom_crop_diferente'}[caso];
+    assert.equal(prep.evidenciaRespuesta,motivo,JSON.stringify(prep));assert.ok(logs.some(x=>x.includes('evidencia_respuesta='+motivo)));
+  }else assert.match(prep.diagnosticoFicha,/galeria|adjunto|pixeles/);
+  assert.deepEqual(await obs(page),[1,0,0]);assert.equal(consultas(),4);
+  assert.equal(logs.some(x=>/https?:|base64|cdn|qa-[0-3]\.png/i.test(x)),false);
+ }finally{console.warn=warn;await browser.close()}
+});
