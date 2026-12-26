@@ -831,15 +831,83 @@ async function guardarContinuidad(page, saved, draft, catInfo) {
   return false;
 }
 
-function falloPreparacion(saved){
+// Informe únicamente diagnóstico, jamás evidencia de identidad o permiso de envío.
+// No restaura el tracker perdido ni modifica DOM, pestaña, formulario o archivos.
+async function diagnosticarCapasAdjuntas(page,saved,routeStillValid){
+  const prev=saved.resume?.anteriores;
+  if(!prev?.epoch||!routeStillValid()||saved.photoCount<1||saved.photoCount>8)return null;
+  const g=await fotosVisibles(page);
+  if(g.epoch!==prev.epoch||!g.rows||g.rows.length!==saved.photoCount||!g.adjuntos?.every(Boolean)||!routeStillValid())return null;
+  const info=await page.evaluate(({epoch,adjuntos})=>{
+    if(performance.timeOrigin!==epoch)return null;
+    const selector='img[src],img[srcset],[style*="background"],[role="img"]';
+    const imgs=document.querySelectorAll(selector);
+    const visible=e=>!!e.getClientRects().length&&getComputedStyle(e).visibility==='visible'&&getComputedStyle(e).display!=='none';
+    const controls=[...document.querySelectorAll('button,[role="button"]')].filter(visible);
+    const trans=v=>v==='transparent'||v==='rgba(0, 0, 0, 0)'||/^rgba\([^)]*,\s*0(?:\.0+)?\)$/.test(v);
+    const tag=e=>['div','span','button','a','label','img','canvas','svg','video','object','iframe','embed'].includes(e.localName)?e.localName:'otro';
+    const role=e=>{const r=e.getAttribute('role');return !r?'sin_rol':['button','img','link','presentation','none'].includes(r)?r:'otro';};
+    const paint=st=>{
+      const flags=[];
+      if(st.backgroundImage!=='none'||!trans(st.backgroundColor))flags.push('fondo');
+      if(st.boxShadow!=='none'||st.textShadow!=='none')flags.push('sombra');
+      if(['Top','Right','Bottom','Left'].some(k=>parseFloat(st['border'+k+'Width'])>0&&!trans(st['border'+k+'Color'])&&st['border'+k+'Style']!=='none')||parseFloat(st.outlineWidth)>0&&st.outlineStyle!=='none'&&!trans(st.outlineColor))flags.push('borde');
+      if(st.filter!=='none'||st.backdropFilter&&st.backdropFilter!=='none')flags.push('filtro');
+      if(st.maskImage!=='none')flags.push('mascara');if(st.mixBlendMode!=='normal')flags.push('mezcla');return flags;
+    };
+    const resultados=[];
+    for(let i=0;i<adjuntos.length;i++){
+      const a=adjuntos[i],el=imgs[a.index],ctrl=controls[a.control];
+      if(!(el instanceof HTMLImageElement)||!el.complete||el.currentSrc!==a.src||!ctrl||!visible(el))return null;
+      let fila=el.parentElement,prof=0;while(fila&&!fila.contains(ctrl)&&prof++<5)fila=fila.parentElement;
+      if(!fila||fila===document.body||fila===document.documentElement||!fila.contains(ctrl)||prof>=5)return null;
+      const r=el.getBoundingClientRect(),clases=new Set(),tags=new Set(),roles=new Set(),motivos=new Set();let hits=0;
+      for(const x of [.06,.17,.28,.39,.5,.61,.72,.83,.94])for(const y of [.06,.17,.28,.39,.5,.61,.72,.83,.94]){
+        const top=document.elementFromPoint(r.left+r.width*x,r.top+r.height*y);if(top===el){clases.add('img');continue;}
+        if(top&&(top===ctrl||ctrl.contains(top))){clases.add('control');continue;}
+        if(top?.contains(el)){clases.add('ancestro');continue;}
+        if(!top||!fila.contains(top)){clases.add('ajeno');continue;}
+        clases.add('hermano');hits++;tags.add(tag(top));roles.add(role(top));
+        if(getComputedStyle(top).pointerEvents==='none')motivos.add('puntero');
+        let n=top,depth=0;
+        while(n&&!n.contains(el)){
+          if(++depth>5){motivos.add('profundidad');break;}
+          if(!fila.contains(n)){motivos.add('vinculo_fila');break;}
+          if(!(n instanceof HTMLElement)||!n.matches('div,span,button,a,label'))motivos.add('tipo');
+          if(n.matches('[role="img"]'))motivos.add('rol');
+          if(n.contains(ctrl)||ctrl.contains(n)||el.contains(n))motivos.add('vinculo_control');
+          const st=getComputedStyle(n);if(st.visibility!=='visible'||st.display==='none'||Number(st.opacity)<=0)motivos.add('visibilidad');
+          for(const k of paint(st))motivos.add(k);
+          if([...n.childNodes].some(c=>c.nodeType===Node.TEXT_NODE&&c.textContent.trim()))motivos.add('texto');
+          for(const pseudo of ['::before','::after']){const ps=getComputedStyle(n,pseudo);if(ps.content!=='none'&&ps.content!=='normal'&&ps.display!=='none'&&ps.visibility==='visible'&&Number(ps.opacity)>0&&(!['""',"''"].includes(ps.content)||paint(ps).length))motivos.add('pseudo');}
+          n=n.parentElement;
+        }
+        if(!n||!fila.contains(n))motivos.add('vinculo_fila');
+      }
+      resultados.push({foto:i+1,hits,clases:[...clases].sort(),tags:[...tags].sort(),roles:[...roles].sort(),motivos:[...motivos].sort()});
+    }
+    return resultados;
+  },{epoch:g.epoch,adjuntos:g.adjuntos});
+  if(!routeStillValid()||!info)return null;
+  const final=await fotosVisibles(page);
+  if(final.epoch!==g.epoch||JSON.stringify(final.rows)!==JSON.stringify(g.rows))return null;
+  // Segunda allowlist previa a retornar/loguear. Nunca propagar datos libres.
+  const allowed={clases:['img','control','ancestro','ajeno','hermano'],tags:['div','span','button','a','label','img','canvas','svg','video','object','iframe','embed','otro'],roles:['sin_rol','button','img','link','presentation','none','otro'],motivos:['puntero','profundidad','vinculo_fila','tipo','rol','vinculo_control','visibilidad','fondo','sombra','borde','filtro','mascara','mezcla','texto','pseudo']};
+  if(!Array.isArray(info)||info.length!==saved.photoCount||!info.every((r,i)=>r.foto===i+1&&Number.isInteger(r.hits)&&r.hits>=0&&r.hits<=81&&Object.entries(allowed).every(([k,v])=>Array.isArray(r[k])&&r[k].length<=v.length&&r[k].every(x=>v.includes(x)))))return null;
+  return info.map(r=>({foto:r.foto,hits:r.hits,...Object.fromEntries(Object.keys(allowed).map(k=>[k,r[k]]))}));
+}
+
+async function falloPreparacion(page,saved,routeStillValid){
   const d=falloFirma(saved.resume?.proof);
   // Diagnóstico enumerado, sin URL de imagen, datos de producto, sesión ni contenido.
   const tipo=saved.resume?.proof?.origenAdjunto;
   const origenAdjunto=typeof tipo==='string'&&/^(css|img)_(blob|data|remoto|otro)$/.test(tipo)?tipo:null;
   const evidencia=saved.resume?.proof?.evidenciaRespuesta;
-  const evidenciaRespuesta=['rastreo_cerrado','sin_respuesta_observada','solicitudes_ambiguas','respuesta_observada','vinculo_no_verificado','dom_no_verificado','dom_fuente','dom_geometria','dom_proporcion_fuente','dom_ajuste','dom_control','dom_control_geometria','dom_control_oculto','dom_oculto','dom_transformacion','dom_recorte_css','dom_pseudo_superpuesto','dom_estructura','dom_superpuesto_hit','dom_hit_fila','dom_hit_ancestro_fuera','dom_hit_hermano','dom_hit_otro','dom_crop_cuerpo','dom_crop_limite','dom_crop_captura','dom_crop_geometria','dom_crop_insuficiente','dom_crop_diferente','dom_superpuesto_pintura','dom_visibilidad_insuficiente','dom_limite','cabeceras_no_verificables','tamano_no_verificable','cuerpo_no_disponible','decodificacion_no_verificada'].includes(evidencia)?evidencia:null;
+  const evidenciaRespuesta=['rastreo_cerrado','sin_respuesta_observada','solicitudes_ambiguas','respuesta_observada','vinculo_no_verificado','dom_no_verificado','dom_fuente','dom_geometria','dom_proporcion_fuente','dom_ajuste','dom_control','dom_control_geometria','dom_control_oculto','dom_oculto','dom_transformacion','dom_recorte_css','dom_pseudo_superpuesto','dom_estructura','dom_superpuesto_hit','dom_hit_fila','dom_hit_ancestro_fuera','dom_hit_hermano','dom_hit_hermano_tipo','dom_hit_hermano_rol','dom_hit_hermano_vinculo_control','dom_hit_hermano_fondo','dom_hit_hermano_sombra','dom_hit_hermano_borde','dom_hit_hermano_filtro','dom_hit_hermano_mascara','dom_hit_hermano_mezcla','dom_hit_hermano_visibilidad','dom_hit_hermano_texto','dom_hit_hermano_pseudo','dom_hit_hermano_vinculo_fila','dom_hit_hermano_puntero','dom_hit_hermano_profundidad','dom_hit_otro','dom_crop_cuerpo','dom_crop_limite','dom_crop_captura','dom_crop_geometria','dom_crop_insuficiente','dom_crop_diferente','dom_superpuesto_pintura','dom_visibilidad_insuficiente','dom_limite','cabeceras_no_verificables','tamano_no_verificable','cuerpo_no_disponible','decodificacion_no_verificada'].includes(evidencia)?evidencia:null;
+  const capasAdjuntas=evidenciaRespuesta?.startsWith('dom_hit_hermano')?await diagnosticarCapasAdjuntas(page,saved,routeStillValid).catch(()=>null):null;
+  if(capasAdjuntas)console.warn('[Marketplace] diagnostico_adjuntos '+JSON.stringify(capasAdjuntas));
   console.warn('[Marketplace] pre-envio fotos: '+d.diagnosticoFicha+(origenAdjunto?' origen_adjunto='+origenAdjunto:'')+(evidenciaRespuesta?' evidencia_respuesta='+evidenciaRespuesta:''));
-  return {...failure('fotos','No pude verificar las fotos cargadas ('+d.detalle+'). Revisa la ficha antes de continuar.'),diagnosticoFicha:d.diagnosticoFicha,...(origenAdjunto?{origenAdjunto}:{}),...(evidenciaRespuesta?{evidenciaRespuesta}:{})};
+  return {...failure('fotos','No pude verificar las fotos cargadas ('+d.detalle+'). Revisa la ficha antes de continuar.'),diagnosticoFicha:d.diagnosticoFicha,...(origenAdjunto?{origenAdjunto}:{}),...(evidenciaRespuesta?{evidenciaRespuesta}:{}),...(capasAdjuntas?{capasAdjuntas}:{})};
 }
 
 // Si el campo de fotos no es un único <input type=file> accesible, se abre el selector con el botón «Añadir fotos».
@@ -862,7 +930,7 @@ async function uploadViaChooser(page, files, saved, routeStillValid, catInfo, dr
   if (!result.ready) return result;
   saved.ready = true;
   saved.photoCount = files.length;
-  if(saved.resume&&!await guardarContinuidad(page,saved,draft,catInfo)){saved.ready=false;return falloPreparacion(saved);}
+  if(saved.resume&&!await guardarContinuidad(page,saved,draft,catInfo)){saved.ready=false;return await falloPreparacion(page,saved,routeStillValid);}
   return { ready: true, published: false, step: 'revision', files: files.length, url: page.url(), ciudad: await ciudadVisibleDeFichaMarketplace(page), ...(catInfo.chosen ? { categoria: catInfo.chosen } : {}), ...(catInfo.fuzzy ? { categoriaAjustada: catInfo.fuzzy } : {}) };
 }
 
@@ -956,7 +1024,7 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
       await etapaMonitor('revision');
       if(saved.resume&&!await guardarContinuidad(page,saved,draft,catInfo)){
         saved.ready=false;
-        return falloPreparacion(saved);
+        return await falloPreparacion(page,saved,routeStillValid);
       }
       return { ready: true, published: false, step: 'revision', files: files.length, url: page.url(), ciudad: await ciudadVisibleDeFichaMarketplace(page), ...(catInfo.chosen ? { categoria: catInfo.chosen } : {}), ...(catInfo.fuzzy ? { categoriaAjustada: catInfo.fuzzy } : {}) };
     };
