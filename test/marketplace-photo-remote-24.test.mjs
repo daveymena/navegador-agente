@@ -334,13 +334,62 @@ test('Intento 391: wrapper DIV neutro del X, dos fotos completas y crop independ
   assert.deepEqual(await obs(page),[1,0,0]);assert.equal(consultas(),2);
  }finally{await browser.close()}
 });
-for(const caso of ['pintura','centro','rol','ajeno','media','media_control','pseudo','captura_distinta','cuerpo_distinto'])test('Intento 391: bloquea wrapper X '+caso,{timeout:60000},async()=>{
+for(const caso of ['pintura','ajeno','media','media_control','pseudo','captura_distinta','cuerpo_distinto'])test('Intento 391: bloquea wrapper X '+caso,{timeout:60000},async()=>{
  const browser=await launch();try{
   const page=await browser.newPage();const consultas=await ruta(page,(n,b)=>caso==='cuerpo_distinto'&&n===0?files[1].buffer:b);await page.setContent(fixture());await colocarWrapperX(page,caso);
   if(caso==='captura_distinta'){const falso=await page.evaluate(()=>{const c=document.createElement('canvas');c.width=c.height=84;c.getContext('2d').fillRect(0,0,84,84);return c.toDataURL('image/png').split(',')[1]});page.screenshot=()=>Promise.resolve(Buffer.from(falso,'base64'));}
   const prep=await prepareMarketplaceDraft(page,draft,files.slice(0,2),params);assert.equal(prep.ready,false,JSON.stringify(prep));
-  const razon={pintura:'dom_hit_hermano_fondo',centro:'dom_hit_hermano_vinculo_control',rol:'dom_hit_hermano_vinculo_control',ajeno:'dom_hit_hermano_vinculo_control',media:'dom_hit_hermano_vinculo_control',media_control:'dom_hit_hermano_vinculo_control',pseudo:'dom_hit_hermano_pseudo',captura_distinta:'dom_crop_diferente'}[caso];
+  const razon={pintura:'dom_hit_hermano_fondo',ajeno:'dom_superpuesto_pintura',media:'dom_superpuesto_pintura',media_control:'dom_superpuesto_pintura',pseudo:'dom_hit_hermano_pseudo',captura_distinta:'dom_crop_diferente'}[caso];
   if(razon)assert.equal(prep.evidenciaRespuesta,razon,JSON.stringify(prep));else assert.match(prep.diagnosticoFicha,/galeria|sin_evidencia|pixeles/);
+  if(razon?.startsWith('dom_hit_hermano')||razon==='dom_superpuesto_pintura'){
+    const diag=prep.diagnosticoCuerpos;assert.equal(diag?.length,2,JSON.stringify(prep));
+    for(const [i,d] of diag.entries()){assert.equal(d.foto,i+1);assert.equal(d.dom,'observado');assert.equal(d.cuerpo,'observado');assert.equal(d.cuerpoMetricas.shaIgual,true);assert.deepEqual(d.cuerpoMetricas.coincidencias,[i+1]);assert.equal(d.cuerpoMetricas.mae,0);assert.equal(d.cuerpoMetricas.maxBloque,0);assert.ok(d.cropMetricas?.coberturaPct>=75,JSON.stringify(d));}
+    if(caso==='ajeno')assert.ok(diag.every(d=>d.subguardas.includes('control_ajeno')));
+    if(caso==='media')assert.ok(diag.every(d=>d.subguardas.includes('medio_ajeno')));
+    if(caso==='media_control')assert.ok(diag.every(d=>d.subguardas.includes('medio_en_control')));
+    if(caso==='pintura')assert.ok(diag.every(d=>d.crop==='dom_crop_diferente'));
+    assert.equal(/https?:|base64|qa-[0-3]\.png|cdn|"Otro"/i.test(JSON.stringify(diag)),false);
+  }
   assert.deepEqual(await obs(page),[1,0,0]);assert.equal(consultas(),2);
  }finally{await browser.close()}
+});
+
+for(const variante of ['cuerpo_distinto','captura_distinta','nodo_cambiado'])test('Diagnóstico 391: wrapper rechazado y '+variante+' no da permiso',{timeout:60000},async()=>{
+ const browser=await launch();try{
+  const page=await browser.newPage();const consultas=await ruta(page,(n,b)=>variante==='cuerpo_distinto'&&n===0?files[1].buffer:b);await page.setContent(fixture());await colocarWrapperX(page,'centro');
+  if(variante==='captura_distinta'){const falso=await page.evaluate(()=>{const c=document.createElement('canvas');c.width=c.height=84;c.getContext('2d').fillRect(0,0,84,84);return c.toDataURL('image/png').split(',')[1]});page.screenshot=()=>Promise.resolve(Buffer.from(falso,'base64'));}
+  if(variante==='nodo_cambiado'){const captura=page.screenshot.bind(page);page.screenshot=async o=>{const r=await captura(o);await page.locator('#gallery img').first().evaluate(e=>e.replaceWith(e.cloneNode(true)));return r;};}
+  const prep=await prepareMarketplaceDraft(page,draft,files.slice(0,2),params);assert.equal(prep.ready,false,JSON.stringify(prep));
+  const d=prep.diagnosticoCuerpos?.[0];assert.ok(d,JSON.stringify(prep));
+  if(variante==='cuerpo_distinto'){assert.equal(d.cuerpoMetricas.shaIgual,false);assert.deepEqual(d.cuerpoMetricas.coincidencias,[2]);assert.equal(d.crop,'dom_crop_verificado');}
+  if(variante==='captura_distinta'){assert.deepEqual(d.cuerpoMetricas.coincidencias,[1]);assert.equal(d.crop,'dom_crop_diferente');}
+  if(variante==='nodo_cambiado'){assert.equal(d.dom,'vinculo_no_verificado');assert.equal(d.cuerpo,'sin_prueba');assert.equal(d.crop,'sin_prueba');}
+  assert.deepEqual(await obs(page),[1,0,0]);assert.equal(consultas(),2);
+ }finally{await browser.close()}
+});
+
+for(const caso of ['centro','rol'])test('Estructura final 391: '+caso+' neutral no veta cuerpo íntegro + crop comprobado',{timeout:60000},async()=>{
+ const browser=await launch();try{
+  const page=await browser.newPage();const consultas=await ruta(page);await page.setContent(fixture());await colocarWrapperX(page,caso);
+  const capture=page.screenshot.bind(page);let capturas=0;page.screenshot=o=>{capturas++;return capture(o)};
+  const prep=await prepareMarketplaceDraft(page,draft,files.slice(0,2),params);assert.equal(prep.ready,true,JSON.stringify(prep));assert.ok(capturas>=2);
+  assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'ready');assert.ok(capturas>=4);
+  const ledger={get:()=>null,set:()=>{throw Error('QA no publica')}};assert.equal((await publishMarketplaceDraft(page,{...draft,city:'Cali',aprobacion:'qa-crop-final-'+caso},{...params,ledger})).step,'registro_no_disponible');
+  await page.locator('#gallery').evaluate(e=>e.prepend(e.lastElementChild));assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'blocked');await page.locator('#gallery').evaluate(e=>e.append(e.firstElementChild));assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'ready');
+  await page.locator('.control-wrap').first().evaluate(e=>e.style.background='red');assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'blocked');
+  await page.locator('.control-wrap').first().evaluate(e=>e.style.background='transparent');assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'ready');
+  await page.locator('#gallery img').first().evaluate(e=>e.replaceWith(e.cloneNode(true)));assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,'blocked');assert.deepEqual(await obs(page),[1,0,0]);assert.equal(consultas(),2);
+ }finally{await browser.close()}
+});
+
+test('Estructura final 391: ancestro X sin cuerpo observado no degrada a captura',{timeout:60000},async()=>{
+ const browser=await launch(),logs=[],warn=console.warn;try{
+  const page=await browser.newPage();const consultas=await ruta(page);await page.setContent(fixture());await colocarWrapperX(page,'centro');
+  page.on('response',r=>{if(r.url()==='https://cdn.qa.test/0.png')r.body=()=>Promise.reject(Error('qa secreto fuente interna'));});
+  console.warn=(...a)=>logs.push(a.join(' '));const prep=await prepareMarketplaceDraft(page,draft,files.slice(0,2),params);
+  assert.equal(prep.ready,false,JSON.stringify(prep));assert.equal(prep.evidenciaRespuesta,'cuerpo_no_disponible');
+  assert.equal(prep.diagnosticoCuerpos?.[0]?.cuerpo,'cuerpo_no_disponible');assert.equal(prep.diagnosticoCuerpos?.[0]?.crop,'sin_prueba');
+  assert.deepEqual(prep.diagnosticoCuerpos?.[1]?.cuerpoMetricas?.coincidencias,[2]);assert.equal(prep.diagnosticoCuerpos?.[1]?.crop,'dom_crop_verificado');
+  assert.ok(logs.every(x=>!/https?:|base64|cdn|qa secreto fuente interna/.test(x)));assert.equal(consultas(),2);assert.deepEqual(await obs(page),[1,0,0]);
+ }finally{console.warn=warn;await browser.close()}
 });

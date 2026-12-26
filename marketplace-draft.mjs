@@ -1,4 +1,4 @@
-import {iniciarRastreoAdjuntos,muestraAdjuntoRemotoCompleto} from "./marketplace-image-response-proof.mjs";
+import {iniciarRastreoAdjuntos,muestraAdjuntoRemotoCompleto,diagnosticarAdjuntoRemotoDetenido} from "./marketplace-image-response-proof.mjs";
 import {ciudadClaveColombia,ciudadOpcionExacta} from "./marketplace-city-key.mjs";
 import { createHash, randomUUID } from 'node:crypto';
 
@@ -528,7 +528,7 @@ async function fotoVisualDocumento(page,expected,anteriores,visuales,rastreo){
       if(!sample)sample=await muestraAdjuntoRemotoCompleto(page,elementos[0],visuales[i],rastreo,fotosVisibles);
       // Una capa hermana dudosa o crop contradicho no se convierte en
       // una prueba alternativa: la evidencia nueva exige ambas comprobaciones.
-      const contradiccionRemota=/^https:\/\//i.test(elementos[0].src)&&/^(?:dom_crop_|dom_hit_hermano|dom_superpuesto_pintura)/.test(rastreo?.diagnostico(elementos[0].src)||'');
+      const contradiccionRemota=/^https:\/\//i.test(elementos[0].src)&&(rastreo?.requiereCrop?.(elementos[0].src)||/^(?:dom_crop_|dom_hit_hermano|dom_superpuesto_pintura)/.test(rastreo?.diagnostico(elementos[0].src)||''));
       if(!sample&&!contradiccionRemota)sample=await muestraAdjuntoVisibleMarketplace(page,elementos[0],visuales[i]);
     }
     if(!sample){
@@ -904,10 +904,22 @@ async function falloPreparacion(page,saved,routeStillValid){
   const origenAdjunto=typeof tipo==='string'&&/^(css|img)_(blob|data|remoto|otro)$/.test(tipo)?tipo:null;
   const evidencia=saved.resume?.proof?.evidenciaRespuesta;
   const evidenciaRespuesta=['rastreo_cerrado','sin_respuesta_observada','solicitudes_ambiguas','respuesta_observada','vinculo_no_verificado','dom_no_verificado','dom_fuente','dom_geometria','dom_proporcion_fuente','dom_ajuste','dom_control','dom_control_geometria','dom_control_oculto','dom_oculto','dom_transformacion','dom_recorte_css','dom_pseudo_superpuesto','dom_estructura','dom_superpuesto_hit','dom_hit_fila','dom_hit_ancestro_fuera','dom_hit_hermano','dom_hit_hermano_tipo','dom_hit_hermano_rol','dom_hit_hermano_vinculo_control','dom_hit_hermano_fondo','dom_hit_hermano_sombra','dom_hit_hermano_borde','dom_hit_hermano_filtro','dom_hit_hermano_mascara','dom_hit_hermano_mezcla','dom_hit_hermano_visibilidad','dom_hit_hermano_texto','dom_hit_hermano_pseudo','dom_hit_hermano_vinculo_fila','dom_hit_hermano_puntero','dom_hit_hermano_profundidad','dom_hit_otro','dom_crop_cuerpo','dom_crop_limite','dom_crop_captura','dom_crop_geometria','dom_crop_insuficiente','dom_crop_diferente','dom_superpuesto_pintura','dom_visibilidad_insuficiente','dom_limite','cabeceras_no_verificables','tamano_no_verificable','cuerpo_no_disponible','decodificacion_no_verificada'].includes(evidencia)?evidencia:null;
-  const capasAdjuntas=evidenciaRespuesta?.startsWith('dom_hit_hermano')?await diagnosticarCapasAdjuntas(page,saved,routeStillValid).catch(()=>null):null;
+  const diagnFis=['pixeles_no_verificables','galeria','galeria_cambio','sin_evidencia'].includes(d.diagnosticoFicha);
+  const capasAdjuntas=diagnFis?await diagnosticarCapasAdjuntas(page,saved,routeStillValid).catch(()=>null):null;
   if(capasAdjuntas)console.warn('[Marketplace] diagnostico_adjuntos '+JSON.stringify(capasAdjuntas));
+  let diagnosticoCuerpos=null;
+  if(capasAdjuntas&&routeStillValid()){
+    const g=await fotosVisibles(page).catch(()=>null);
+    if(g?.epoch===saved.resume?.anteriores?.epoch&&g.rows?.length===saved.photoCount&&g.adjuntos?.every(Boolean)){
+      const informes=[];
+      for(let i=0;i<g.adjuntos.length&&routeStillValid();i++)informes.push(await diagnosticarAdjuntoRemotoDetenido(page,g.adjuntos[i],i,saved.resume.visuales,saved.resume.rastreo,fotosVisibles));
+      const final=await fotosVisibles(page).catch(()=>null);
+      if(routeStillValid()&&informes.length===saved.photoCount&&final?.epoch===g.epoch&&JSON.stringify(final.rows)===JSON.stringify(g.rows))diagnosticoCuerpos=informes;
+    }
+  }
+  if(diagnosticoCuerpos)console.warn('[Marketplace] diagnostico_cuerpo_crop '+JSON.stringify(diagnosticoCuerpos));
   console.warn('[Marketplace] pre-envio fotos: '+d.diagnosticoFicha+(origenAdjunto?' origen_adjunto='+origenAdjunto:'')+(evidenciaRespuesta?' evidencia_respuesta='+evidenciaRespuesta:''));
-  return {...failure('fotos','No pude verificar las fotos cargadas ('+d.detalle+'). Revisa la ficha antes de continuar.'),diagnosticoFicha:d.diagnosticoFicha,...(origenAdjunto?{origenAdjunto}:{}),...(evidenciaRespuesta?{evidenciaRespuesta}:{}),...(capasAdjuntas?{capasAdjuntas}:{})};
+  return {...failure('fotos','No pude verificar las fotos cargadas ('+d.detalle+'). Revisa la ficha antes de continuar.'),diagnosticoFicha:d.diagnosticoFicha,...(origenAdjunto?{origenAdjunto}:{}),...(evidenciaRespuesta?{evidenciaRespuesta}:{}),...(capasAdjuntas?{capasAdjuntas}:{}),...(diagnosticoCuerpos?{diagnosticoCuerpos}:{})};
 }
 
 // Si el campo de fotos no es un único <input type=file> accesible, se abre el selector con el botón «Añadir fotos».
