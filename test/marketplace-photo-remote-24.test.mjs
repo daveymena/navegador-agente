@@ -146,7 +146,7 @@ for(const [caso,css,razon] of negativos)test("Intento 25: rechaza "+caso+" con d
   assert.deepEqual(await obs(page),[1,0,0]);
   assert.equal(consultas(),4);
   assert.ok(logs.some(x=>x.includes("evidencia_respuesta="+razon)));
-  assert.equal(logs.some(x=>/https?:|base64|cdn|qa-[0-3]\.png/i.test(x)),false);
+  assert.equal(logs.some(x=>/https?:|base64|cdn|qa-[0-3]\.png|No datos|qa texto que nunca debe registrarse/i.test(x)),false);
  }finally{console.warn=warn;await browser.close()}
 });
 
@@ -189,7 +189,7 @@ for(const caso of ['captura_otra','captura_error','ancestro_externo','hermano','
   console.warn=(...v)=>logs.push(v.join(' '));
   const prep=await prepareMarketplaceDraft(page,draft,files,params);
   assert.equal(prep.ready,false,JSON.stringify(prep));
-  const motivo={captura_otra:'dom_crop_diferente',captura_error:'dom_crop_captura',ancestro_externo:'dom_hit_ancestro_fuera',hermano:'dom_hit_hermano',overlay_sin_eventos:'dom_superpuesto_pintura',otra_imagen:'dom_superpuesto_pintura',crop_servidor:'dom_proporcion_fuente',oculto:'dom_oculto'}[caso];
+  const motivo={captura_otra:'dom_crop_diferente',captura_error:'dom_crop_captura',ancestro_externo:'dom_hit_ancestro_fuera',hermano:'dom_hit_hermano_fondo',overlay_sin_eventos:'dom_superpuesto_pintura',otra_imagen:'dom_superpuesto_pintura',crop_servidor:'dom_proporcion_fuente',oculto:'dom_oculto'}[caso];
   assert.equal(prep.evidenciaRespuesta,motivo,JSON.stringify(prep));
   assert.deepEqual(await obs(page),[1,0,0]);assert.equal(consultas(),4);
   assert.ok(logs.some(x=>x.includes('evidencia_respuesta='+motivo)));assert.equal(logs.some(x=>/https?:|base64|cdn|URL sensible|qa-[0-3]\.png/i.test(x)),false);
@@ -260,13 +260,18 @@ test('Intento 27: capa hermana de interacción transparente, cuatro cuerpos y cr
  }finally{await browser.close()}
 });
 
-for(const caso of ['pintada','media','filtro','oculta','ambigua','captura_contradice'])test('Intento 27: no autoriza capa hermana '+caso,{timeout:60000},async()=>{
+for(const caso of ['pintada','media','filtro','borde','sombra','mezcla','mascara','pseudo','texto','profundidad','oculta','ambigua','captura_contradice'])test('Intento 27: no autoriza capa hermana '+caso,{timeout:60000},async()=>{
  const browser=await launch(),logs=[],warn=console.warn;
  try{
   const page=await browser.newPage();const consultas=await ruta(page);await page.setContent(fixture());
   await ponerCapasHermanas(page,['pintada','media','ambigua'].includes(caso)?'capa-'+caso:'capa-neutra');
   if(caso==='filtro')await page.addStyleTag({content:'.capa-neutra{backdrop-filter:brightness(0)}'});
   if(caso==='oculta')await page.addStyleTag({content:'.tile{opacity:.1}'});
+  const estilo={borde:'border:4px solid red',sombra:'box-shadow:0 0 4px red',mezcla:'mix-blend-mode:multiply',mascara:'mask-image:linear-gradient(black,transparent)'}[caso];
+  if(estilo)await page.addStyleTag({content:'.capa-neutra{'+estilo+'}'});
+  if(caso==='pseudo')await page.addStyleTag({content:'.capa-neutra::before{content:"No datos";position:absolute;inset:0;background:red}'});
+  if(caso==='texto'||caso==='profundidad')await page.evaluate(caso=>{const observer=new MutationObserver(()=>{for(const capa of document.querySelectorAll('.capa-neutra'))if(!capa.dataset.fixture){capa.dataset.fixture='1';if(caso==='texto')capa.append(document.createTextNode('qa texto que nunca debe registrarse'));else {let a=capa;for(let i=0;i<7;i++){const div=document.createElement('div');Object.assign(div.style,{position:'absolute',inset:'0',pointerEvents:'auto'});a.append(div);a=div}}}});observer.observe(document.querySelector('#gallery'),{childList:true,subtree:true});},caso);
+
   if(caso==='captura_contradice'){
     const falso=await page.evaluate(()=>{const c=document.createElement('canvas');c.width=c.height=84;c.getContext('2d').fillRect(0,0,84,84);return c.toDataURL('image/png').split(',')[1]});
     page.screenshot=()=>Promise.resolve(Buffer.from(falso,'base64'));
@@ -274,10 +279,18 @@ for(const caso of ['pintada','media','filtro','oculta','ambigua','captura_contra
   console.warn=(...v)=>logs.push(v.join(' '));
   const prep=await prepareMarketplaceDraft(page,draft,files,params);assert.equal(prep.ready,false,JSON.stringify(prep));
   if(caso!=='ambigua'){
-    const motivo={pintada:'dom_hit_hermano',media:'dom_hit_hermano',filtro:'dom_hit_hermano',oculta:'dom_oculto',captura_contradice:'dom_crop_diferente'}[caso];
+    const motivo={pintada:'dom_hit_hermano_fondo',media:'dom_hit_hermano_tipo',filtro:'dom_hit_hermano_filtro',borde:'dom_hit_hermano_borde',sombra:'dom_hit_hermano_sombra',mezcla:'dom_hit_hermano_mezcla',mascara:'dom_hit_hermano_mascara',pseudo:'dom_hit_hermano_pseudo',texto:'dom_hit_hermano_texto',profundidad:'dom_hit_hermano_profundidad',oculta:'dom_oculto',captura_contradice:'dom_crop_diferente'}[caso];
     assert.equal(prep.evidenciaRespuesta,motivo,JSON.stringify(prep));assert.ok(logs.some(x=>x.includes('evidencia_respuesta='+motivo)));
+    if(motivo.startsWith('dom_hit_hermano_')){
+      assert.equal(prep.capasAdjuntas?.length,4,JSON.stringify(prep));
+      assert.deepEqual(prep.capasAdjuntas.map(x=>x.foto),[1,2,3,4]);
+      assert.ok(prep.capasAdjuntas.every(x=>x.clases.includes('hermano')&&x.hits>0));
+      assert.ok(prep.capasAdjuntas[0].motivos.includes(motivo.slice('dom_hit_hermano_'.length)),JSON.stringify(prep.capasAdjuntas));
+      assert.ok(logs.some(x=>x.includes('diagnostico_adjuntos')));
+      if(caso==='texto')assert.equal(JSON.stringify(prep.capasAdjuntas).includes('qa texto'),false);
+    }
   }else assert.match(prep.diagnosticoFicha,/galeria|adjunto|pixeles/);
   assert.deepEqual(await obs(page),[1,0,0]);assert.equal(consultas(),4);
-  assert.equal(logs.some(x=>/https?:|base64|cdn|qa-[0-3]\.png/i.test(x)),false);
+  assert.equal(logs.some(x=>/https?:|base64|cdn|qa-[0-3]\.png|No datos|qa texto que nunca debe registrarse/i.test(x)),false);
  }finally{console.warn=warn;await browser.close()}
 });
