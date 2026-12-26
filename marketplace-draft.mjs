@@ -526,7 +526,10 @@ async function fotoVisualDocumento(page,expected,anteriores,visuales,rastreo){
       // adjunto (blob/data) sí permite comprobar el archivo completo.
       sample=await muestraCssLocalConControl(page,elementos[0],visuales[i]);
       if(!sample)sample=await muestraAdjuntoRemotoCompleto(page,elementos[0],visuales[i],rastreo,fotosVisibles);
-      if(!sample)sample=await muestraAdjuntoVisibleMarketplace(page,elementos[0],visuales[i]);
+      // Una capa hermana dudosa o crop contradicho no se convierte en
+      // una prueba alternativa: la evidencia nueva exige ambas comprobaciones.
+      const contradiccionRemota=/^https:\/\//i.test(elementos[0].src)&&/^(?:dom_crop_|dom_hit_hermano|dom_superpuesto_pintura)/.test(rastreo?.diagnostico(elementos[0].src)||'');
+      if(!sample&&!contradiccionRemota)sample=await muestraAdjuntoVisibleMarketplace(page,elementos[0],visuales[i]);
     }
     if(!sample){
       // Solo clase del origen, nunca URL o datos de la imagen. Permite
@@ -834,7 +837,7 @@ function falloPreparacion(saved){
   const tipo=saved.resume?.proof?.origenAdjunto;
   const origenAdjunto=typeof tipo==='string'&&/^(css|img)_(blob|data|remoto|otro)$/.test(tipo)?tipo:null;
   const evidencia=saved.resume?.proof?.evidenciaRespuesta;
-  const evidenciaRespuesta=['rastreo_cerrado','sin_respuesta_observada','solicitudes_ambiguas','respuesta_observada','vinculo_no_verificado','dom_no_verificado','cabeceras_no_verificables','tamano_no_verificable','cuerpo_no_disponible','decodificacion_no_verificada'].includes(evidencia)?evidencia:null;
+  const evidenciaRespuesta=['rastreo_cerrado','sin_respuesta_observada','solicitudes_ambiguas','respuesta_observada','vinculo_no_verificado','dom_no_verificado','dom_fuente','dom_geometria','dom_proporcion_fuente','dom_ajuste','dom_control','dom_control_geometria','dom_control_oculto','dom_oculto','dom_transformacion','dom_recorte_css','dom_pseudo_superpuesto','dom_estructura','dom_superpuesto_hit','dom_hit_fila','dom_hit_ancestro_fuera','dom_hit_hermano','dom_hit_otro','dom_crop_cuerpo','dom_crop_limite','dom_crop_captura','dom_crop_geometria','dom_crop_insuficiente','dom_crop_diferente','dom_superpuesto_pintura','dom_visibilidad_insuficiente','dom_limite','cabeceras_no_verificables','tamano_no_verificable','cuerpo_no_disponible','decodificacion_no_verificada'].includes(evidencia)?evidencia:null;
   console.warn('[Marketplace] pre-envio fotos: '+d.diagnosticoFicha+(origenAdjunto?' origen_adjunto='+origenAdjunto:'')+(evidenciaRespuesta?' evidencia_respuesta='+evidenciaRespuesta:''));
   return {...failure('fotos','No pude verificar las fotos cargadas ('+d.detalle+'). Revisa la ficha antes de continuar.'),diagnosticoFicha:d.diagnosticoFicha,...(origenAdjunto?{origenAdjunto}:{}),...(evidenciaRespuesta?{evidenciaRespuesta}:{})};
 }
@@ -985,6 +988,7 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
     }
     return await finish();
   } catch {
+    if(saved)saved.ready=false;
     return failure(step, 'El formulario cambió o venció la espera. No se hizo ningún envío.');
   }finally{if(!saved?.ready)saved?.resume?.rastreo?.cerrar();}
 }
@@ -1384,9 +1388,12 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
       if (!exactToastIn(baseline)) await iniciarObservacionToast(page,tokenToast);
       try { ledger.set(key, { estado: 'intentando', at: intentoAt, intentoAt, productId:expected.productId, title:expected.title, price:expected.price, city:expected.city, owner }); }
       catch { await cerrarObservacionToast(page,tokenToast); return out('registro_no_disponible', 'No pude guardar el intento para evitar duplicados. No pulsé Publicar.'); }
-      if (!sigue()) { await cerrarObservacionToast(page,tokenToast); return out('formulario','El control cambió antes del clic. No pulsé Publicar.'); }
+      if (!sigue()) { saved.resume?.rastreo?.cerrar(); await cerrarObservacionToast(page,tokenToast); return out('formulario','El control cambió antes del clic. No pulsé Publicar.'); }
       await pub.loc.click({ timeout: 4000 }).catch(() => {});
       clickedPublish = true;
+      // Desde la reserva y el único clic no se vuelve a verificar/cargar
+      // adjuntos. Liberar cuerpos incluso si Meta no cambia de documento.
+      saved.resume?.rastreo?.cerrar();
       break;
     }
     if (pub.count > 1) return out('publicar', 'Hay más de un botón Publicar visible. No pulsé ninguno.');
