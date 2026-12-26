@@ -9,19 +9,20 @@ const sign=(scope, options={})=>{
   const body=Buffer.from(JSON.stringify({aud:'navegador-ventaspro',sub:1,scope,exp:Date.now()+15000,nonce:randomBytes(16).toString('hex'),...options})).toString('base64url');
   return body+'.'+createHmac('sha256',Buffer.from(secret,'hex')).update(body).digest('hex');
 };
-const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/qMkAAAAASUVORK5CYII=';
+const jpgs = ["/9j/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCABAAEADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAf/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFgEBAQEAAAAAAAAAAAAAAAAAAAYI/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AnQCOaRAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAf//Z","/9j/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCABAAEADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAf/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAAb/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCcAI9AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP/2Q=="];
 const draft={productId:429,title:'Peluche ficticio',price:89000,description:'Prueba solamente.',category:['Juguetes y juegos'],condition:'Nuevo',photosSource:'f'.repeat(64)};
 const html=`<!doctype html><meta charset=utf-8><title>Crear publicación</title>
-<div id=cnt>Se han adjuntado 0 fotos</div>
+<section id=adjuntos><div id=cnt>Fotos · 0/10 Puedes añadir un máximo de 10 fotos</div>
+<button type=button id=addp onclick="document.getElementById('f').click()">Añadir fotos o arrastrar y soltar</button><input type=file id=f multiple style="display:none"><div id=gallery></div></section>
 <label>Título<input></label><label>Precio<input></label>
 <label>Categoría<select><option>Selecciona la categoría</option><option>Juguetes y juegos</option></select></label>
 <label>Estado<select><option>Selecciona el estado</option><option>Nuevo</option></select></label>
-<label>Descripción<textarea></textarea></label><input type=file id=f multiple><div id=gallery></div>
+<label>Descripción<textarea></textarea></label>
 <button id=publish>Publicar</button>
 <script>
 document.getElementById('publish').onclick=()=>fetch('/publicar',{method:'POST'});
 document.getElementById('f').onchange=e=>{
- const files=[...e.target.files]; document.getElementById('cnt').textContent='Se han adjuntado '+files.length+' fotos';
+ const files=[...e.target.files]; document.getElementById('cnt').textContent='Fotos · '+files.length+'/10 Puedes añadir un máximo de 10 fotos';
  for(const f of files){const image=new Image(64,64);image.src=URL.createObjectURL(f);document.getElementById('gallery').append(image);}
  fetch('/upload',{method:'POST'});
 };
@@ -51,7 +52,7 @@ test('HTTP: sesión firmada, lee solo misma ficha, no navega/sube/publica al ret
     assert.equal((await state({},{sub:2})).status,401);
     assert.deepEqual((await (await state()).json()).result,{state:'miss'});
     assert.equal(seen.length,0);
-    const body={draft,images:[1,2].map(n=>({name:'foto-'+n+'.png',mimeType:'image/png',data:png}))};
+    const body={draft,images:jpgs.map((data,i)=>({name:'foto-'+(i+1)+'.jpg',mimeType:'image/jpeg',data}))};
     const digest=createHash('sha256').update(JSON.stringify(body)).digest('hex');
     const prepared=await (await post('marketplace-draft',body,{Authorization:'Bearer '+sign('marketplace-draft',{digest})})).json();
     assert.equal(prepared.result?.ready,true,JSON.stringify(prepared));
