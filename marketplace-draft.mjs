@@ -416,7 +416,7 @@ async function fotosVisibles(page) {
     };
     const sources=root=>[...new Set(adjuntos(root).map(x=>x.src))];
     const labels = [...document.querySelectorAll('button,[role="button"]')].filter(visible);
-    const label = el => (el.getAttribute('aria-label')||el.innerText||'').trim();
+    const label = el => (el.getAttribute('aria-label')||String(el.getAttribute('aria-labelledby')||'').split(/\s+/).filter(Boolean).map(id=>document.getElementById(id)?.innerText||'').join(' ').trim()||el.getAttribute('title')||el.innerText||'').trim();
     const add = labels.filter(el=>/^(?:añadir fotos|agregar fotos|add photos)(?:\b|$)|^(?:(?:añadir|añade|agregar|agrega)\s+(?:(?:una?|más)\s+)?fotos?|add\s+(?:(?:a|more)\s+)?photos?)\s*[.:]?$/i.test(label(el)));
     const files = [...document.querySelectorAll('input[type="file"]')].filter(el=>!el.disabled);
     const isCounter = value => /^(?:se han )?adjuntado\s+\d+\s+fotos?\b|^\d+\s+photos? (?:attached|added)\b|^(?:fotos|photos)\s*[·•:]?\s*\d+\s*\/\s*10\b|^\d+\s*\/\s*10$/i.test(value.trim());
@@ -434,9 +434,16 @@ async function fotosVisibles(page) {
         !el.querySelector('input:not([type="file"]):not([type="hidden"]),textarea,select,[role="textbox"],[role="combobox"],[contenteditable="true"]')&&
         ![...el.querySelectorAll('h1,h2,h3,[role="heading"]')].some(x=>/vista previa|preview/i.test(x.innerText||'')))region=el;
     }
-    const remove=labels.filter(el=>/^(?:eliminar|quitar|borrar) (?:la |esta )?(?:foto|imagen|fotografía)(?:\s+\d+(?:\s+de\s+\d+)?)?$|^(?:remove|delete) (?:photo|image)(?:\s+\d+)?$/i.test(label(el)));
+    const remove=labels.filter(el=>/^(?:eliminar|quitar|borrar|suprimir) (?:la |esta )?(?:foto|imagen|fotografía)(?:\s+\d+(?:\s+de\s+\d+)?)?$|^(?:remove|delete) (?:photo|image)(?:\s+\d+)?$/i.test(label(el)));
+    // En producción Facebook usa «Suprimir foto N de T» junto a dos
+    // contadores. Los índices visibles deben describir todas las filas,
+    // una sola vez y en orden DOM; nunca tomar las miniaturas «Ver foto».
+    const enumerados=remove.map(el=>/^suprimir foto (\d+) de (\d+)$/i.exec(label(el)));
+    const hayEnumerados=enumerados.some(Boolean);
+    const ordenValido=!hayEnumerados||enumerados.every((m,i)=>m&&Number(m[1])===i+1&&Number(m[2])===remove.length);
+    if(hayEnumerados&&!ordenValido)region=null;
     let rows=null,rowElements=null;
-    if(remove.length>0&&remove.length<=8){
+    if(ordenValido&&remove.length>0&&remove.length<=8){
       const found=[],elements=[];
       for(const control of remove){
         let match=null,el=control.parentElement;
@@ -550,8 +557,8 @@ async function muestraCssLocalConControl(page,adjunto,esperada){
       const labels=[...document.querySelectorAll('button,[role="button"]')].filter(e=>!!e.getClientRects().length&&getComputedStyle(e).visibility==='visible'&&getComputedStyle(e).display!=='none');
       const control=labels[adjunto.control];
       if(!el||el instanceof HTMLImageElement||!control)return null;
-      const nombre=(control.getAttribute('aria-label')||control.innerText||'').trim();
-      if(!/^(?:eliminar|quitar|borrar) (?:la |esta )?(?:foto|imagen|fotografía)(?:\s+\d+(?:\s+de\s+\d+)?)?$|^(?:remove|delete) (?:photo|image)(?:\s+\d+)?$/i.test(nombre))return null;
+      const nombre=(control.getAttribute('aria-label')||String(control.getAttribute('aria-labelledby')||'').split(/\s+/).filter(Boolean).map(id=>document.getElementById(id)?.innerText||'').join(' ').trim()||control.getAttribute('title')||control.innerText||'').trim();
+      if(!/^(?:eliminar|quitar|borrar|suprimir) (?:la |esta )?(?:foto|imagen|fotografía)(?:\s+\d+(?:\s+de\s+\d+)?)?$|^(?:remove|delete) (?:photo|image)(?:\s+\d+)?$/i.test(nombre))return null;
       const css=getComputedStyle(el),rect=el.getBoundingClientRect(),b=control.getBoundingClientRect();
       const source=css.backgroundImage,match=source.match(/^url\("([^"]+)"\)$/);
       if(!match||source!==adjunto.src)return null;
