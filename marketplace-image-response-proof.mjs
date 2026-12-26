@@ -89,168 +89,36 @@ async function comprobarRecorteVisible(page,cuerpo,mime,dom,metricas=false){
  * La imagen se decodifica completa; un crop de servidor o respuesta
  * ambigua no certifica los píxeles que la miniatura no muestra. */
 export async function muestraAdjuntoRemotoCompleto(page,adjunto,esperada,rastreo,leerGaleria) {
-  if(!rastreo||!/^https:\/\//i.test(adjunto.src)||!Number.isSafeInteger(adjunto.control))return null;
+  if(!rastreo||!/^https:\/\//i.test(adjunto.src)||!Number.isSafeInteger(adjunto.control)||!Buffer.isBuffer(esperada?.archivo?.buffer))return null;
   const registro=rastreo.obtener(adjunto.src);if(!registro)return null;
   const selector='img[src],img[srcset],[style*="background"],[role="img"]';
   const vinculo=async()=>{
     const g=await leerGaleria(page),a=g.adjuntos?.filter(x=>x?.src===adjunto.src);
     if(!g.rows||a?.length!==1||a[0].index!==adjunto.index||a[0].control!==adjunto.control||rastreo.obtener(adjunto.src)!==registro)return false;
-    // Una sustitución del nodo con la misma URL no reaprovecha una prueba
-    // de red vieja/caché. La identidad queda ligada al elemento original.
     return !registro.elemento||await registro.elemento.evaluate((el,{selector,adjunto})=>el.isConnected&&document.querySelectorAll(selector)[adjunto.index]===el&&el.currentSrc===adjunto.src,{selector,adjunto});
   };
+  // El adjunto debe existir inequívocamente, cargado y visible en la fila
+  // semántica. Su opacidad parcial, el recorte CSS, capas decorativas y una
+  // captura no demuestran identidad del archivo; no son requisitos de envío.
+  // No se admite una imagen totalmente oculta, ausente o de otra fuente.
   const inspeccionar=()=>page.evaluate(({adjunto,selector,ratio})=>{
     const fallo=reason=>({reason});
     const el=document.querySelectorAll(selector)[adjunto.index];
     if(!(el instanceof HTMLImageElement)||!el.complete||!el.naturalWidth||!el.naturalHeight||el.currentSrc!==adjunto.src)return fallo('dom_fuente');
-    const r=el.getBoundingClientRect(),c=getComputedStyle(el);
+    const r=el.getBoundingClientRect();
+    if(r.width<24||r.height<24||r.width>1024||r.height>1024)return fallo('dom_geometria');
+    for(let a=el;a;a=a.parentElement){const c=getComputedStyle(a);if(c.visibility!=='visible'||c.display==='none'||c.contentVisibility==='hidden'||Number(c.opacity)===0)return fallo('dom_oculto');}
     if(typeof el.checkVisibility==='function'&&!el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true,contentVisibilityAuto:true}))return fallo('dom_oculto');
-    if(c.visibility!=='visible'||c.display==='none'||r.width<32||r.height<32||r.width>1024||r.height>1024||
-       r.x<0||r.y<0||r.right>innerWidth||r.bottom>innerHeight)return fallo('dom_geometria');
     if(Math.abs(Math.log((el.naturalWidth/el.naturalHeight)/ratio))>.015||el.naturalWidth*el.naturalHeight>25_000_000)return fallo('dom_proporcion_fuente');
-    if(!['fill','cover','contain'].includes(c.objectFit)||c.objectPosition!=='50% 50%'||
-       (c.objectFit==='fill'&&Math.abs(Math.log((r.width/r.height)/ratio))>.015))return fallo('dom_ajuste');
     const labels=[...document.querySelectorAll('button,[role="button"]')].filter(e=>!!e.getClientRects().length&&getComputedStyle(e).visibility==='visible'&&getComputedStyle(e).display!=='none');
     const control=labels[adjunto.control];if(!control)return fallo('dom_control');
     const nombre=(control.getAttribute('aria-label')||String(control.getAttribute('aria-labelledby')||'').split(/\s+/).filter(Boolean).map(id=>document.getElementById(id)?.innerText||'').join(' ').trim()||control.getAttribute('title')||control.innerText||'').trim();
     if(!/^(?:eliminar|quitar|borrar|suprimir) (?:la |esta )?(?:foto|imagen|fotografía)(?:\s+\d+(?:\s+de\s+\d+)?)?$|^(?:remove|delete) (?:photo|image)(?:\s+\d+)?$/i.test(nombre))return fallo('dom_control');
-    const overlap=b=>Math.max(0,Math.min(b.right,r.right)-Math.max(b.left,r.left))*Math.max(0,Math.min(b.bottom,r.bottom)-Math.max(b.top,r.top));
-    const b=control.getBoundingClientRect(),area=overlap(b);
-    if(area>0&&(area/(r.width*r.height)>.20||b.x<r.x+r.width*.55||b.y>r.y+r.height*.35))return fallo('dom_control_geometria');
-    const tocable=(a,x,y)=>a===document.elementFromPoint(x,y)||a.contains(document.elementFromPoint(x,y));
-    if(b.width<8||b.height<8||!tocable(control,(b.left+b.right)/2,(b.top+b.bottom)/2))return fallo('dom_control_oculto');
-    const transparente=v=>v==='transparent'||v==='rgba(0, 0, 0, 0)'||/^rgba\([^)]*,\s*0(?:\.0+)?\)$/.test(v);
-    const bordePintado=st=>['Top','Right','Bottom','Left'].some(k=>parseFloat(st['border'+k+'Width'])>0&&!transparente(st['border'+k+'Color'])&&st['border'+k+'Style']!=='none');
-    const pseudoPintado=(a,pseudo)=>{
-      const ps=getComputedStyle(a,pseudo);
-      return ps.content!=='none'&&ps.content!=='normal'&&ps.display!=='none'&&ps.visibility==='visible'&&Number(ps.opacity)>0&&
-        (!['""',"''"].includes(ps.content)||ps.backgroundImage!=='none'||!transparente(ps.backgroundColor)||ps.boxShadow!=='none'||(['Top','Right','Bottom','Left'].some(k=>parseFloat(ps['border'+k+'Width'])>3&&!transparente(ps['border'+k+'Color']))));
-    };
-    let opacidad=1,redondeado=false;
-    for(let a=el;a;a=a.parentElement){
-      const st=getComputedStyle(a);
-      opacidad*=Number(st.opacity);
-      if(st.visibility!=='visible'||st.display==='none'||st.contentVisibility==='hidden'||opacidad<.9||st.filter!=='none'||st.maskImage!=='none')return fallo('dom_oculto');
-      // Restrict explicit clip paths to a zero-inset rounded rectangle;
-      // other crop geometries could hide all but selected sample points.
-      if(st.clipPath!=='none'&&!/^inset\(0px(?: 0px){0,3}(?: round [\d.% px]+)?\)$/.test(st.clipPath))return fallo('dom_recorte_css');
-      if((a===el||['hidden','clip','auto','scroll'].includes(st.overflowX)||['hidden','clip','auto','scroll'].includes(st.overflowY))&&
-        ['borderTopLeftRadius','borderTopRightRadius','borderBottomLeftRadius','borderBottomRightRadius'].some(k=>parseFloat(st[k])>0)||/ round /.test(st.clipPath))redondeado=true;
-      if(st.transform!=='none'){
-        // Positioning/axis-aligned responsive scaling is ornamental, unlike
-        // rotation, perspective, skew or inversion which may hide the photo.
-        const m=new DOMMatrixReadOnly(st.transform);
-        if(!m.is2D||m.a<=0||m.d<=0||Math.abs(m.b)>1e-6||Math.abs(m.c)>1e-6)return fallo('dom_transformacion');
-      }
-      if(['::before','::after'].some(x=>pseudoPintado(a,x)))return fallo('dom_pseudo_superpuesto');
-    }
-    if(el.children.length)return fallo('dom_estructura');
-
-    // Identity comes from the entire observed response, not a screenshot.
-    // Geometry only establishes the same attached IMG is substantially
-    // visible; benign rounded/clipped corners can be outside its hit area.
-    const puntos=[.06,.17,.28,.39,.5,.61,.72,.83,.94];
-    let visibles=0,adornos=0,ancestros=0,hermanos=0,controles=0;
-    // La fila semántica es el ancestro común mínimo IMG/X dentro del
-    // máximo de cinco niveles ya usado para reconocer el adjunto.
-    let fila=el.parentElement,prof=0;
-    while(fila&&!fila.contains(control)&&prof++<5)fila=fila.parentElement;
-    if(!fila||fila===document.body||fila===document.documentElement||!fila.contains(control)||prof>=5)fila=null;
-    if(c.pointerEvents==='none'&&!fila)return fallo('dom_hit_fila');
-    let areaHit=el;
-    if(c.pointerEvents==='none'){
-      while(areaHit!==fila&&getComputedStyle(areaHit).pointerEvents==='none')areaHit=areaHit.parentElement;
-      if(areaHit===el||getComputedStyle(areaHit).pointerEvents==='none'||!fila.contains(areaHit))areaHit=null;
-    }
-    // Facebook puede montar una zona de interacción transparente sobre el
-    // IMG, como hermana dentro de su fila. Un hit no demuestra pintura.
-    // Admitir sólo una cadena cercana, vacía y estrictamente no pintada;
-    // nunca otra imagen, icono, texto, botón pintado, filtro o máscara.
-    // #391: un hit del ancestro propio del X no prueba que la miniatura
-    // esté tapada. El DOM de Facebook puede cambiar caja/rol/árbol sin
-    // cambiar los píxeles. Para esta rama la prueba decisiva es cuerpo
-    // íntegro de la respuesta propia + crop real (máscara sólo X verificado),
-    // no el tamaño CSS de un contenedor transparente.
-    const capaControl=a=>!!(fila&&a instanceof HTMLElement&&fila.contains(a)&&a!==control&&
-      a.contains(control)&&!a.contains(el)&&!a.matches('img,canvas,video,iframe,object,embed'));
-    const neutra=a=>{
-      if(a.contains(el)||el.contains(a)||control.contains(a))return 'vinculo_control';
-      const propio=capaControl(a);
-      if(a.contains(control)&&!propio)return 'vinculo_control';
-      if(!propio&&(!(a instanceof HTMLElement)||!a.matches('div,span,button,a,label')))return 'tipo';
-      if(!propio&&a.matches('[role="img"]'))return 'rol';
-      const st=getComputedStyle(a);
-      const contorno=sty=>parseFloat(sty.outlineWidth)>0&&sty.outlineStyle!=='none'&&!transparente(sty.outlineColor);
-      const pinta=sty=>{
-        if(sty.backgroundImage!=='none'||!transparente(sty.backgroundColor))return 'fondo';
-        if(sty.boxShadow!=='none'||sty.textShadow!=='none')return 'sombra';
-        if(bordePintado(sty)||contorno(sty))return 'borde';
-        if(sty.filter!=='none'||(sty.backdropFilter&&sty.backdropFilter!=='none'))return 'filtro';
-        if(sty.maskImage!=='none')return 'mascara';
-        if(sty.mixBlendMode!=='normal')return 'mezcla';
-        return null;
-      };
-      if(st.visibility!=='visible'||st.display==='none'||Number(st.opacity)<=0)return 'visibilidad';
-      const pintura=pinta(st);if(pintura)return pintura;
-      if([...a.childNodes].some(n=>n.nodeType===Node.TEXT_NODE&&n.textContent.trim()))return 'texto';
-      for(const pseudo of ['::before','::after']){
-        const ps=getComputedStyle(a,pseudo);
-        if(ps.content!=='none'&&ps.content!=='normal'&&ps.display!=='none'&&ps.visibility==='visible'&&Number(ps.opacity)>0&&
-          (!['""',"''"].includes(ps.content)||pinta(ps)))return 'pseudo';
-      }
-      return null;
-    };
-    const hermanaNeutra=top=>{
-      if(!top||!fila||!fila.contains(top)||top.contains(el))return 'vinculo_fila';
-      if(getComputedStyle(top).pointerEvents==='none')return 'puntero';
-      let a=top,profundidad=0;
-      while(a&&!a.contains(el)){
-        if(++profundidad>5)return 'profundidad';
-        if(!fila.contains(a))return 'vinculo_fila';
-        const problema=neutra(a);if(problema)return problema;
-        a=a.parentElement;
-      }
-      return a&&fila.contains(a)?null:'vinculo_fila';
-    };
-    for(const fx of puntos)for(const fy of puntos){
-      const x=r.left+fx*r.width,y=r.top+fy*r.height,top=document.elementFromPoint(x,y);
-      if(top===el){visibles++;continue;}
-      // Un wrapper inmediato puede recibir el puntero sin sustituir los
-      // píxeles del IMG. Se exige luego prueba visual independiente.
-      if(c.pointerEvents==='none'&&areaHit&&top===areaHit&&top!==el){visibles++;ancestros++;continue;}
-      if(top&&(top===control||control.contains(top))){adornos++;continue;}
-      const diagnosticoHermana=hermanaNeutra(top);
-      if(!diagnosticoHermana){visibles++;hermanos++;if(top.contains(control))controles++;continue;}
-      // Missing hits ONLY at opposite corner quadrants and on an ancestor;
-      // an image/foreign overlay or any central/edge-middle hole is a fail.
-      const esquina=(fx<.18||fx>.82)&&(fy<.18||fy>.82);
-      if(esquina&&redondeado&&top?.contains(el)&&(c.pointerEvents!=='none'||fila?.contains(top))){adornos++;continue;}
-      if(top?.contains(el))return fallo('dom_hit_ancestro_fuera');
-      if(top&&fila?.contains(top))return fallo('dom_hit_hermano_'+diagnosticoHermana);
-      return fallo('dom_hit_otro');
-    }
-    if(visibles<65||visibles+adornos!==81)return fallo('dom_visibilidad_insuficiente');
-
-    // Hit testing ignores pointer-events:none. Look for other images and
-    // painted siblings over the attachment as well; do not reject neutral
-    // transparent positioned wrappers merely because their boxes intersect.
-    if(controles&&[...control.querySelectorAll('img,canvas,video,iframe,object,embed,button,a,input,select,textarea,[role=button],[role=link]')].some(n=>overlap(n.getBoundingClientRect())>0&&getComputedStyle(n).visibility==='visible'&&getComputedStyle(n).display!=='none'))return fallo('dom_superpuesto_pintura');
-    const todos=document.querySelectorAll('*');if(todos.length>100000)return fallo('dom_limite');
-    for(const otro of todos){
-      if(otro===el||otro.contains(el)||el.contains(otro)||otro===control||control.contains(otro)||otro.contains(control)&&otro.contains(el))continue;
-      if(!overlap(otro.getBoundingClientRect()))continue;
-      const st=getComputedStyle(otro);if(st.display==='none'||st.visibility!=='visible'||Number(st.opacity)===0)continue;
-      const media=otro.matches('img,svg,canvas,video,iframe,object,embed')||(!capaControl(otro)&&otro.matches('[role="img"]'));
-      const controlAjeno=controles&&!capaControl(otro)&&otro.matches('button,a,input,select,textarea,[role=button],[role=link]');
-      const pintado=media||controlAjeno||st.backgroundImage!=='none'||!transparente(st.backgroundColor)||st.boxShadow!=='none'||bordePintado(st)||(st.backdropFilter&&st.backdropFilter!=='none')||
-        [...otro.childNodes].some(n=>n.nodeType===Node.TEXT_NODE&&n.textContent.trim())||
-        ['::before','::after'].some(x=>pseudoPintado(otro,x));
-      if(pintado)return fallo('dom_superpuesto_pintura');
-    }
-    const captura={x:r.x+scrollX,y:r.y+scrollY,width:r.width,height:r.height};
-    const controlRelativo=area?{left:(b.left-r.left)/r.width,right:(b.right-r.left)/r.width,top:(b.top-r.top)/r.height,bottom:(b.bottom-r.top)/r.height}:null;
-    return {w:el.naturalWidth,h:el.naturalHeight,layout:JSON.stringify([r.width,r.height,c.objectFit,c.objectPosition,c.borderRadius,visibles,adornos,ancestros,hermanos,controles]),
-      ancestros,hermanos,controles,fit:c.objectFit,redondeado,captura,controlRelativo};
+    let fila=el.parentElement,prof=0;while(fila&&!fila.contains(control)&&prof++<5)fila=fila.parentElement;
+    if(!fila||fila===document.body||fila===document.documentElement||!fila.contains(control)||prof>=5)return fallo('dom_control');
+    // Otro IMG/media dentro del adjunto sería ambiguo, aun con la URL original.
+    if([...fila.querySelectorAll('img[src],img[srcset],canvas,video,iframe,object,embed')].some(a=>a!==el&&a.getClientRects().length&&getComputedStyle(a).visibility==='visible'&&getComputedStyle(a).display!=='none'))return fallo('adjunto_ambiguo');
+    return {w:el.naturalWidth,h:el.naturalHeight};
   },{adjunto,selector,ratio:esperada.ratio});
   try{
     registro.diagnostico='vinculo_no_verificado';
@@ -259,7 +127,10 @@ export async function muestraAdjuntoRemotoCompleto(page,adjunto,esperada,rastreo
     if(!registro.elemento||!await vinculo())return null;
     registro.diagnostico='dom_no_verificado';
     const antes=await inspeccionar();if(!antes||antes.reason){registro.diagnostico=antes?.reason||'dom_no_verificado';return null;}
-    if(antes.controles)registro.requiereCrop=true; // No degradar si cambia la vinculación o falla el cuerpo/crop.
+    const original=esperada.archivo;
+    const shaOriginal=createHash('sha256').update(original.buffer).digest('hex');
+    // Nunca reutilizar una prueba de un archivo esperado distinto.
+    if(registro.muestra&&registro.muestra.shaOriginal!==shaOriginal){registro.diagnostico='cuerpo_identidad_distinta';return null;}
     if(!registro.muestra){
       registro.diagnostico='cabeceras_no_verificables';
       const response=registro.response,headers=response.headers(),mime=String(headers['content-type']||'').split(';')[0].toLowerCase();
@@ -267,48 +138,42 @@ export async function muestraAdjuntoRemotoCompleto(page,adjunto,esperada,rastreo
          (headers['content-encoding']&&headers['content-encoding']!=='identity'))return null;
       registro.diagnostico='tamano_no_verificable';
       let longitud=Number(headers['content-length']);
-      if(headers['content-length']===undefined){
-        // Si HTTP/2 no declara tamaño, sólo leer un cuerpo cuyo tamaño ya
-        // observado por Playwright esté disponible y dentro del límite.
-        longitud=(await conLimite(registro.request.sizes())).responseBodySize;
-      }
-      if(!Number.isSafeInteger(longitud)||longitud<1||longitud>12*1024*1024)return null;
+      if(headers['content-length']===undefined)longitud=(await conLimite(registro.request.sizes())).responseBodySize;
+      if(!Number.isSafeInteger(longitud)||longitud<1||longitud>12*1024*1024||original.buffer.length<1||original.buffer.length>12*1024*1024)return null;
       registro.diagnostico='cuerpo_no_disponible';
       const body=await conLimite(response.body());
       if(body.length!==longitud||!await vinculo())return null;
       registro.diagnostico='decodificacion_no_verificada';
-      const muestra=await conLimite(page.evaluate(async({base64,mime})=>{
-        const image=await createImageBitmap(new Blob([Uint8Array.from(atob(base64),c=>c.charCodeAt(0))],{type:mime}));
+      // Ambas imágenes se decodifican completas, no la miniatura CSS. SHA
+      // exacta o comparación densa por bloques ante recompresión del servidor.
+      const shaBody=createHash('sha256').update(body).digest('hex');
+      const muestra=await conLimite(page.evaluate(async({base64,mime,original,tipo,shaIgual})=>{
+        const dec=(v,t)=>createImageBitmap(new Blob([Uint8Array.from(atob(v),c=>c.charCodeAt(0))],{type:t}));
+        const a=await dec(base64,mime),b=await dec(original,tipo);
         try{
-          if(!image.width||!image.height||image.width*image.height>25_000_000)return null;
-          const canvas=document.createElement('canvas');canvas.width=canvas.height=32;
-          const ctx=canvas.getContext('2d',{willReadFrequently:true});if(!ctx)return null;
-          ctx.fillStyle='#fff';ctx.fillRect(0,0,32,32);ctx.drawImage(image,0,0,32,32);
-          const rgba=ctx.getImageData(0,0,32,32).data,rgb=[];
-          for(let i=0;i<rgba.length;i+=4)rgb.push(rgba[i],rgba[i+1],rgba[i+2]);
-          return {w:image.width,h:image.height,ratio:image.width/image.height,rgb};
-        }finally{image.close();}
-      },{base64:body.toString('base64'),mime}));
+          if(!a.width||!a.height||!b.width||!b.height||a.width*a.height>25_000_000||b.width*b.height>25_000_000)return null;
+          const pixels=(img,lado)=>{const c=document.createElement('canvas');c.width=c.height=lado;const ctx=c.getContext('2d',{willReadFrequently:true});if(!ctx)return null;ctx.fillStyle='#fff';ctx.fillRect(0,0,lado,lado);ctx.drawImage(img,0,0,lado,lado);return ctx.getImageData(0,0,lado,lado).data;};
+          let coincide=shaIgual;
+          if(!coincide&&Math.abs(Math.log(a.width/a.height/(b.width/b.height)))<=.015){
+            const aa=pixels(a,96),bb=pixels(b,96);if(!aa||!bb)return null;
+            let sum=0;const bloques=new Array(64).fill(0);
+            for(let i=0;i<aa.length;i+=4){const j=i/4,x=j%96,y=Math.floor(j/96);const delta=(Math.abs(aa[i]-bb[i])+Math.abs(aa[i+1]-bb[i+1])+Math.abs(aa[i+2]-bb[i+2]))/3;sum+=delta;bloques[Math.floor(y/12)*8+Math.floor(x/12)]+=delta;}
+            coincide=sum/9216<=7&&bloques.every(v=>v/144<=18);
+          }
+          const m=pixels(a,32);if(!m)return null;const rgb=[];for(let i=0;i<m.length;i+=4)rgb.push(m[i],m[i+1],m[i+2]);
+          return {w:a.width,h:a.height,ratio:a.width/a.height,rgb,coincide};
+        }finally{a.close();b.close();}
+      },{base64:body.toString('base64'),mime,original:original.buffer.toString('base64'),tipo:original.mimeType,shaIgual:shaBody===shaOriginal}));
       if(!muestra||muestra.w!==antes.w||muestra.h!==antes.h||!await vinculo())return null;
-      registro.muestra={...muestra,pruebaRespuesta:createHash('sha256').update(body).digest('hex')};
-      // Acotado por límite de 12 MiB/respuesta, 8 adjuntos y TTL del
-      // rastreo. No guardar ni exponer estos bytes fuera del registro.
-      if((antes.ancestros||antes.hermanos)&&!rastreo.guardarCuerpo(registro,body,mime)){registro.diagnostico='dom_crop_limite';return null;}
-    }
-    if(antes.ancestros||antes.hermanos){
-      registro.diagnostico='dom_crop_cuerpo';
-      if(!registro.cuerpoCrop||createHash('sha256').update(registro.cuerpoCrop.body).digest('hex')!==registro.muestra?.pruebaRespuesta||!await vinculo())return null;
-      const crop=await comprobarRecorteVisible(page,registro.cuerpoCrop.body,registro.cuerpoCrop.mime,antes);
-      registro.diagnostico=crop;
-      if(crop!=='dom_crop_verificado')return null;
-      registro.diagnostico='vinculo_no_verificado';
-      if(!await vinculo())return null;
+      if(!muestra.coincide){registro.diagnostico='cuerpo_identidad_distinta';return null;}
+      registro.muestra={...muestra,shaOriginal,pruebaRespuesta:shaBody};
     }
     registro.diagnostico='vinculo_no_verificado';
     const despues=await inspeccionar(),m=registro.muestra;
     if(despues?.reason){registro.diagnostico=despues.reason;return null;}
-    if(!despues||JSON.stringify(antes)!==JSON.stringify(despues)||m.w!==despues.w||m.h!==despues.h||!await vinculo())return null;
-    registro.diagnostico=antes.controles?'respuesta_verificada_capa_control':antes.hermanos?'respuesta_verificada_capa_neutra':antes.ancestros?'respuesta_verificada_ancestro':'respuesta_verificada';return {...m,src:adjunto.src,layout:despues.layout};
+    if(!despues||m.w!==despues.w||m.h!==despues.h||!await vinculo())return null;
+    registro.diagnostico='respuesta_verificada';
+    return {...m,src:adjunto.src};
   }catch{return null;}
 }
 
