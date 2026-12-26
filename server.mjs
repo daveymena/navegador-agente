@@ -1,6 +1,7 @@
 import { leerMetaAiAislada, resolverVistaMetaAi } from './meta-ai-tab.mjs';
 import { crearMonitorMetaAi, resolverMonitorMetaAi } from './meta-ai-monitor.mjs';
 import { createMarketplaceLedger } from './marketplace-ledger.mjs';
+import {poolRequested,poolStageConfig,poolRouteAllowed,makePoolStageFence} from './pool-stage-fence.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -25,6 +26,7 @@ import { accionDesdeComando, motivoDeRiesgo, REGLA_SIN_CONFIRMAR } from './atlas
 import { publishSocialPost, abrirInicioDeSesion, validarPedidoSocial, detectarSesiones, cuentaTikTokNavegador, cuentaTikTokDePagina, paginaDeRed, origenDePruebaSocial, urlDeAcceso, REDES_ACCESO } from './social-publish.mjs';
 
 const config = loadConfig();
+const poolSelected=poolRequested(process.env),poolConfig=poolStageConfig(process.env,config);
 const ventasSecret = config.ventasProEmbed ? process.env.VENTASPRO_BRIDGE_SECRET : undefined;
 // El perfil persistente sólo atiende al propietario explícito de la instalación.
 const ventasTenantId = Number(process.env.VENTASPRO_PANEL_TENANT_ID);
@@ -263,18 +265,22 @@ async function ventasBridge(req, res, pathname) {
       files.push({ name: image.name, mimeType: image.mimeType, buffer, hash: crypto.createHash('sha256').update(buffer).digest('hex') });
     }
     if (ventasActionRunning || state.mode !== 'agent' || state.activeTaskId) return fail(res, 409, 'El navegador está en control manual o ejecutando otra tarea.');
+    const poolFence=poolSelected?makePoolStageFence(poolConfig,req.headers['x-ventaspro-pool-grant'],'prepare',input):null;
+    if(poolSelected&&!poolFence)return fail(res,401,'Concesión de pool no autorizada.');
     // El mismo job firmado es de un solo inicio durante la vida del ticket,
     // incluso si se entrega otro nonce o el cliente pierde la respuesta.
-    const preparacion=identidad?registroPreparacion.iniciar(grant.sub,identidad,digest,draft,files.length):null;
-    if(identidad&&!preparacion)return fail(res,409,'Esta preparación ya se registró o no hay capacidad; consulta su estado sin repetir.');
+    let preparacion=null;
     ventasActionRunning = true;
     const close = () => { disconnected = true; };
     let disconnected = false, vinculo=null;
     res.once('close', close);
     try {
+      if(poolFence&&!await poolFence.require('start'))return fail(res,409,'La concesión perdió autoridad antes de preparar.');
+      preparacion=identidad?registroPreparacion.iniciar(grant.sub,identidad,digest,draft,files.length):null;
+      if(identidad&&!preparacion)return fail(res,409,'Esta preparación ya se registró o no hay capacidad; consulta su estado sin repetir.');
       registroPreparacion.etapa(preparacion,'navegador');
       await startBrowser();
-      const alive = () => !disconnected && !res.destroyed && state.mode === 'agent';
+      const alive = () => !disconnected && !res.destroyed && state.mode === 'agent'&&(!poolFence||poolFence.alive());
       // Solo pruebas locales: un formulario simulado en red privada (nunca en producción).
       const prueba = process.env.NODE_ENV !== 'production' && /^http:\/\/(?:127\.0\.0\.1|localhost):\d{2,5}\/[^\s]*$/.test(process.env.VENTASPRO_MARKETPLACE_TEST_URL || '')
         ? process.env.VENTASPRO_MARKETPLACE_TEST_URL : null;
@@ -284,6 +290,7 @@ async function ventasBridge(req, res, pathname) {
         if (!alive()) return fail(res, 409, 'El monitor cambió de control. No abrí la ficha.');
         if (browser.tabList().length >= 20) return fail(res, 409, 'El monitor tiene demasiadas pestañas. No moví las fichas.');
         registroPreparacion.etapa(preparacion,'pestana');
+        if(poolFence&&!await poolFence.require('tab'))return fail(res,409,'Concesión vencida antes de abrir pestaña.');
         const anterior = browser.activeId;
         const creada = await browser.act({ type: 'tab', op: 'new' });
         if (!creada.newTab?.id || creada.newTab.id === anterior || creada.newTab.url !== 'about:blank') {
@@ -295,8 +302,9 @@ async function ventasBridge(req, res, pathname) {
         if (input.resumeOnly === true) {
           const page = browser.page;
           if (!page || page.isClosed()) return { ready: false, published: false, step: 'reanudar_formulario', reason: 'La pestaña original no está abierta. No abrí otra.' };
-          return prepareMarketplaceDraft(page, draft, files, { accepts, alive, owner: grant.sub, resumeOnly: true });
+          return prepareMarketplaceDraft(page, draft, files, { accepts, alive, owner: grant.sub, resumeOnly: true, ...(poolFence?{fence:poolFence.require}: {}) });
         }
+        if(poolFence&&!await poolFence.require('formulario'))return {ready:false,published:false,step:'fence',reason:'Concesión vencida antes del formulario.'};
         const page = nuevaId ? browser.page : await browser.prepare();
         const sigueActiva = () => alive() && (!nuevaId || (browser.activeId === nuevaId && browser.page === page));
         if (nuevaId && (!page || page.isClosed() || page.url() !== 'about:blank' || !sigueActiva())) {
@@ -304,11 +312,11 @@ async function ventasBridge(req, res, pathname) {
         }
         registroPreparacion.vincular(preparacion,page,nuevaId);
         registroPreparacion.etapa(preparacion,'abrir_formulario');
-        const opened = await openMarketplaceForm(page, { target: prueba || MARKETPLACE, accepts, alive: sigueActiva });
+        const opened = await openMarketplaceForm(page, { target: prueba || MARKETPLACE, accepts, alive: sigueActiva, ...(poolFence?{fence:poolFence.require}:{}) });
         if (!opened.ok) { const { ok, ...r } = opened; return r; }
         if(identidad&&nuevaId&&sigueActiva())vinculo=monitorFicha.iniciar(identidad,grant.sub,page,nuevaId,accepts);
         const frame=etapa=>{if(etapa)registroPreparacion.etapa(preparacion,etapa);return etapa?void monitorFicha.captura(vinculo,browser,state,etapa,desde=>pantallaPanel.leer(desde)):monitorFicha.invalidar(vinculo);};
-        const r = await prepareMarketplaceDraft(page, draft, files, { accepts, alive: sigueActiva, owner: grant.sub, ...(vinculo?{monitor:frame}:{}) });
+        const r = await prepareMarketplaceDraft(page, draft, files, { accepts, alive: sigueActiva, owner: grant.sub, ...(vinculo?{monitor:frame}:{}), ...(poolFence?{fence:poolFence.require}:{}) });
         // Si se perdió únicamente el transporte después de verificar la
         // ficha, conservar la evidencia de esa pestaña; no hacer otro POST.
         const mismaPestana=nuevaId&&state.mode==='agent'&&!page.isClosed()&&browser.activeId===nuevaId&&browser.page===page&&accepts(page.url());
@@ -345,17 +353,21 @@ async function ventasBridge(req, res, pathname) {
     if (exigePestaña ? !/^tab-[1-9][0-9]*$/.test(cmd.tabId || '') : cmd.tabId !== undefined) return fail(res, 400, 'Falta una pestaña aislada válida para esta aprobación.');
     if (!cityKey(cmd.city)) return json(res, 200, { ok: false, result: { published: false, step: 'ubicacion', reason: 'La aprobación no incluye una ciudad válida. No pulsé nada.' } });
     if (ventasActionRunning || state.mode !== 'agent' || state.activeTaskId) return fail(res, 409, 'El navegador está en control manual o ejecutando otra tarea.');
+    const poolFence=poolSelected?makePoolStageFence(poolConfig,req.headers['x-ventaspro-pool-grant'],'publish',cmd):null;
+    if(poolSelected&&!poolFence)return fail(res,401,'Concesión de pool no autorizada.');
     ventasActionRunning = true;
     let vinculo=null;
     try {
+      if(poolFence&&!await poolFence.require('start'))return fail(res,409,'La concesión perdió autoridad antes de publicar.');
       await startBrowser();
       const prueba = process.env.NODE_ENV !== 'production' && /^http:\/\/(?:127\.0\.0\.1|localhost):\d{2,5}\/[^\s]*$/.test(process.env.VENTASPRO_MARKETPLACE_TEST_URL || '')
         ? process.env.VENTASPRO_MARKETPLACE_TEST_URL : null;
       const accepts = prueba ? (u => u.split('?')[0] === prueba.split('?')[0]) : isMarketplaceForm;
       const result = await browser.run(async () => {
+        if(poolFence&&!await poolFence.require('formulario'))return {published:false,step:'fence',reason:'Concesión vencida antes del formulario.'};
         const page = exigePestaña ? browser.page : await browser.prepare();
         const activa = () => {
-          if (state.mode !== 'agent') return false;
+          if (state.mode !== 'agent'||(poolFence&&(!poolFence.alive()||res.destroyed))) return false;
           if (!exigePestaña) return true;
           const registrada = marketplaceTasksInTab.get(page);
           return browser.activeId === cmd.tabId && browser.page === page && registrada?.productId === cmd.productId &&
@@ -367,7 +379,7 @@ async function ventasBridge(req, res, pathname) {
         const frame=etapa=>etapa?void monitorFicha.captura(vinculo,browser,state,etapa,desde=>pantallaPanel.leer(desde)):monitorFicha.invalidar(vinculo);
         return publishMarketplaceDraft(page, cmd, {
           accepts, owner: grant.sub, alive: activa, ledger: marketplaceLedger,
-          fixtureOrigin: prueba ? new URL(prueba).origin : undefined, ...(vinculo?{monitor:frame}:{}),
+          fixtureOrigin: prueba ? new URL(prueba).origin : undefined, ...(vinculo?{monitor:frame}:{}), ...(poolFence?{fence:poolFence.require}:{}),
         });
       });
       syncBrowserState();
@@ -752,7 +764,7 @@ function cancelTask(task) {
 }
 
 async function worker() {
-  if (workerBusy || closed || ventasActionRunning) return;
+  if (poolSelected || workerBusy || closed || ventasActionRunning) return;
   workerBusy = true;
   try {
     while (true) {
@@ -1781,6 +1793,9 @@ const server = http.createServer(async (req, res) => {
         ...(browserState.error ? { browserError: browserState.error } : {})
       });
     }
+    // Selecting pool mode never silently falls back to legacy. No manual,
+    // tasks, social, login, static warmup or generic browser mutation route.
+    if(poolSelected&&(!poolRouteAllowed(pathname,poolConfig)||req.headers.origin||!req.headers['x-ventaspro-pool-grant']))return fail(res,403,'Instalación reservada al ejecutor pool de laboratorio.');
     if (pathname.startsWith('/api/ventaspro/')) return await ventasBridge(req, res, pathname);
     if (pathname.startsWith('/api/v1/')) {
       return await apiRoutes(req, res, url);
@@ -1852,7 +1867,7 @@ server.listen(config.port, config.host, () => {
   console.log('  Acceso: ' + (config.publicAccess ? 'PÚBLICO SIN CONTRASEÑA (PUBLIC_ACCESS=1)' : config.password ? 'protegido con APP_PASSWORD' : 'local sin contraseña'));
   console.log('  API v1: requiere token de acceso.');
   console.log('');
-  if (config.autoStartBrowser) {
+  if (config.autoStartBrowser&&!poolSelected) {
     setTimeout(() => {
       if (browser.ready || closed) return;
       startBrowser().catch(error => console.error('No se pudo iniciar Chrome al arrancar:', error.message));

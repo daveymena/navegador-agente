@@ -35,12 +35,13 @@ async function verifyWait(read, accept) {
   }
   return false;
 }
-async function writeField(page, label, value, equal = (a,b) => a === b) {
+async function writeField(page, label, value, equal = (a,b) => a === b, authorize = async()=>true) {
   const el = await textField(page, label);
   if (!el || !await el.isEditable()) return false;
   const before = await valueOf(el);
   if (equal(before, value)) return true;
   if (normalize(before)) return false;
+  if(!await authorize())return false;
   await el.fill(value, { timeout: TIME });
   return verifyWait(() => valueOf(el), read => equal(read, value));
 }
@@ -85,7 +86,7 @@ async function esperarCategoria(read, ready, alive) {
   }
   return null;
 }
-async function pickOption(page, wanted, alive, exactOnly = false) {
+async function pickOption(page, wanted, alive, exactOnly = false, authorize = async()=>true) {
   const menu = await esperarCategoria(() => visibleOptions(page),
     ({ items }) => items.some(i => i.name === normalize(wanted)), alive);
   if (!menu || !alive()) return { ok: false };
@@ -100,6 +101,7 @@ async function pickOption(page, wanted, alive, exactOnly = false) {
   const option = loc.nth(chosen.index);
   const stillChosen = await option.evaluate(e => (e.innerText || e.textContent || '').trim(), undefined, { timeout: TIME });
   if (!alive() || cleanName(stillChosen) !== chosen.name) return { ok: false };
+  if(!await authorize()||!alive())return {ok:false};
   await option.click({ timeout: TIME });
   return { ok: true, chosen: hit.name, fuzzy: hit.fuzzy };
 }
@@ -145,7 +147,7 @@ async function selectedCategory(combo) {
   return values.length > 1 ? null : values[0] || '';
 }
 
-async function selectExact(page, path, info = {}, alive = () => true, exactOnly = false) {
+async function selectExact(page, path, info = {}, alive = () => true, exactOnly = false, authorize = async()=>true) {
   const combo = await findCategory(page);
   if (!combo) return false;
   const current = async () => selectedCategory(await findCategory(page));
@@ -169,22 +171,24 @@ async function selectExact(page, path, info = {}, alive = () => true, exactOnly 
     if (!alive()) return false;
     if (matches?.length === 0) info.available = await observed();
     if (matches?.length !== 1) return false;
+    if(!await authorize()||!alive())return false;
     await combo.selectOption({ value: matches[0] }, { timeout: TIME });
   } else {
     if (!alive()) return false;
-    if (await combo.getAttribute('aria-expanded') !== 'true') await combo.click({ timeout: TIME });
-    if (await combo.getAttribute('aria-expanded') === 'false') await combo.press('ArrowDown', { timeout: TIME });
+    if (await combo.getAttribute('aria-expanded') !== 'true') {if(!await authorize()||!alive())return false;await combo.click({ timeout: TIME });}
+    if (await combo.getAttribute('aria-expanded') === 'false') {if(!await authorize()||!alive())return false;await combo.press('ArrowDown', { timeout: TIME });}
     for (const name of path) {
       const box = await unique(page.getByRole('listbox'));
       const option = box ? await unique(box.getByRole('option', { name, exact: true })) : null;
       if (!alive()) return false;
       if (option && await option.isEnabled()) {
+        if(!await authorize()||!alive())return false;
         await option.click({ timeout: TIME });
         (info.visited ||= []).push(name);
         continue;
       }
       // Facebook también muestra categorías como botones que aparecen con demora.
-      const picked = await pickOption(page, name, alive, exactOnly);
+      const picked = await pickOption(page, name, alive, exactOnly, authorize);
       if (!picked.ok) {
         if (picked.available) info.available = [...(info.visited || []), ...picked.available];
         return false;
@@ -276,7 +280,7 @@ export async function capturarCamposMarketplace(page,draft,accepts=isMarketplace
 }
 
 // Estado no admite equivalencias: "Usado - Como nuevo" nunca vale por "Nuevo".
-async function selectCondition(page, condition, info, readOnly = false) {
+async function selectCondition(page, condition, info, readOnly = false, authorize = async()=>true) {
   const expected = normalize(condition);
   const combos = page.getByRole('combobox', { name: /^(estado|condici[oó]n|condition)(?:\s|:|$)/i });
   const inspect = async () => {
@@ -324,10 +328,12 @@ async function selectCondition(page, condition, info, readOnly = false) {
       options.filter(o => !o.disabled).map(o => o.label));
     const matches = labels.filter(l => normalize(l) === expected);
     if (matches.length !== 1) { info.issue = 'option'; return false; }
+    if(!await authorize())return false;
     await combo.selectOption({ label: matches[0] }, { timeout: TIME });
   } else {
+    if(!await authorize())return false;
     await combo.click({ timeout: TIME });
-    if (await combo.getAttribute('aria-expanded') === 'false') await combo.press('ArrowDown', { timeout: TIME });
+    if (await combo.getAttribute('aria-expanded') === 'false') {if(!await authorize())return false;await combo.press('ArrowDown', { timeout: TIME });}
     const controls = (await combo.getAttribute('aria-controls') || '').trim();
     const menu = controls && /^[\w:.-]+$/.test(controls)
       ? await unique(page.locator('[id=' + JSON.stringify(controls) + ']').filter({ visible: true }))
@@ -339,6 +345,7 @@ async function selectCondition(page, condition, info, readOnly = false) {
       .or(menu.getByRole('button', { name: condition, exact: true }));
     const option = await unique(options);
     if (!option || !await option.isEnabled()) { info.issue = 'option'; return false; }
+    if(!await authorize())return false;
     await option.click({ timeout: TIME });
   }
   // Re-read a fresh control after React updates. Don't click again if verification fails.
@@ -923,11 +930,12 @@ async function falloPreparacion(page,saved,routeStillValid){
 }
 
 // Si el campo de fotos no es un único <input type=file> accesible, se abre el selector con el botón «Añadir fotos».
-async function uploadViaChooser(page, files, saved, routeStillValid, catInfo, draft) {
+async function uploadViaChooser(page, files, saved, routeStillValid, catInfo, draft, authorize = async()=>true) {
   const step = 'fotos';
   const fail = reason => failure(step, reason);
   const button = await unique(page.getByRole('button', { name: /^(?:añadir fotos|agregar fotos|add photos)(?:\b|$)|^(?:(?:añadir|añade|agregar|agrega)\s+(?:(?:una?|más)\s+)?fotos?|add\s+(?:(?:a|more)\s+)?photos?)\s*[.:]?$/i }));
   if (!button) return fail('No encontré el botón «Añadir fotos» ni un único campo de fotos.');
+  if(!await authorize()||!routeStillValid())return fail('La concesión de fotos venció. No abrí el selector.');
   saved.photoAttempt = true;
   const [fc] = await Promise.all([
     page.waitForEvent('filechooser', { timeout: TIME * 2 }),
@@ -936,10 +944,12 @@ async function uploadViaChooser(page, files, saved, routeStillValid, catInfo, dr
   if (!routeStillValid() || await fc.element().ownerFrame() !== page.mainFrame()) return fail('El formulario cambió antes de seleccionar las fotos.');
   if (await fc.element().evaluate(el => (el.files?.length ?? 0) > 0)) return fail('El selector de fotos ya tiene archivos. No los reemplacé.');
   if (!fc.isMultiple() && files.length !== 1) return fail('El selector no acepta todas las fotos juntas.');
+  if(!await authorize()||!routeStillValid())return fail('La concesión de fotos venció. No cargué archivos.');
   await fc.setFiles(files.map(({ name, mimeType, buffer }) => ({ name, mimeType, buffer })), { timeout: TIME * 3 });
   if (!routeStillValid()) return fail('La página cambió o se pausó el control.');
   const result = await verifyMarketplacePhotos(page, files.length, routeStillValid);
   if (!result.ready) return result;
+  if(!await authorize()||!routeStillValid())return fail('La concesión de verificación venció. No confirmé la ficha.');
   saved.ready = true;
   saved.photoCount = files.length;
   if(saved.resume&&!await guardarContinuidad(page,saved,draft,catInfo)){saved.ready=false;return await falloPreparacion(page,saved,routeStillValid);}
@@ -947,8 +957,9 @@ async function uploadViaChooser(page, files, saved, routeStillValid, catInfo, dr
 }
 
 // Prepara solo un formulario abierto. No existe una operación de envío en este controlador.
-export async function prepareMarketplaceDraft(page, draft, files, { accepts = isMarketplaceForm, alive = () => true, owner, resumeOnly = false, monitor } = {}) {
+export async function prepareMarketplaceDraft(page, draft, files, { accepts = isMarketplaceForm, alive = () => true, owner, resumeOnly = false, monitor, fence } = {}) {
   const routeStillValid = () => accepts(page.url()) && alive();
+  const permit=async step=>routeStillValid()&&(!fence||await fence(step))&&routeStillValid();
   if (!routeStillValid()) return failure('formulario', 'Abre el formulario de Marketplace en esta sesión y deja el control a Atlas.');
   if (!draft || !Number.isSafeInteger(draft.productId) || draft.productId < 1
     || !draft.title || !Number.isSafeInteger(draft.price) || draft.price < 1 || !draft.description
@@ -987,32 +998,32 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
   try {
     const catInfo = {}, conditionInfo = {};
     const operations = [
-      ['titulo', () => writeField(page, L.title, draft.title)],
-      ['precio', () => writeField(page, L.price, String(draft.price), (a,b) => a.replace(/[^0-9]/g, '') === b)],
+      ['titulo', () => writeField(page, L.title, draft.title, undefined, ()=>permit('titulo'))],
+      ['precio', () => writeField(page, L.price, String(draft.price), (a,b) => a.replace(/[^0-9]/g, '') === b, ()=>permit('precio'))],
       ['categoria', async () => {
-        if (await selectExact(page, draft.category, catInfo, routeStillValid, Array.isArray(draft.categoryFallbacks))) return true;
+        if (await selectExact(page, draft.category, catInfo, routeStillValid, Array.isArray(draft.categoryFallbacks), ()=>permit('categoria'))) return true;
         if (!routeStillValid() || !catInfo.available) return false;
         const observed = new Set(catInfo.available.map(normalize));
         const alternate = draft.categoryFallbacks?.find(name => observed.has(normalize(name)));
-        if (!alternate || !await selectExact(page, [alternate], {}, routeStillValid, true)) return false;
+        if (!alternate || !await selectExact(page, [alternate], {}, routeStillValid, true, ()=>permit('categoria'))) return false;
         catInfo.chosen = normalize(alternate);
         catInfo.fuzzy = { pedido: draft.category.join(' > '), elegido: alternate };
         return true;
       }],
-      ['estado', () => selectCondition(page, draft.condition, conditionInfo)],
+      ['estado', () => selectCondition(page, draft.condition, conditionInfo, false, ()=>permit('estado'))],
       ['descripcion', async () => {
         if (!await textField(page, L.description)) {
           // Facebook agrupa la descripción bajo «Más detalles»: solo se expande, no se envía nada.
           const more = await unique(page.getByRole('button', { name: /^(más detalles|mas detalles|more details)/i }));
-          if (more) { await more.click({ timeout: TIME }); await new Promise(r => setTimeout(r, 500)); }
+          if (more) { if(!await permit('descripcion'))return false;await more.click({ timeout: TIME }); await new Promise(r => setTimeout(r, 500)); }
         }
-        return writeField(page, L.description, draft.description);
+        return writeField(page, L.description, draft.description, undefined, ()=>permit('descripcion'));
       }],
     ];
     for (const [key, operation] of operations) {
       step = key;
       await etapaMonitor(key);
-      if (!routeStillValid()) return failure(step, 'La página cambió o se pausó el control.');
+      if (!await permit(key)) return failure(step, 'La página cambió o se pausó el control.');
       if (!await operation()) {
         const f = failure(step, 'No pude verificar un único valor. Conservé la ficha para revisar.');
         if (key === 'estado') f.reason = conditionInfo.issue === 'option'
@@ -1054,7 +1065,7 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
     }
     const photos = page.locator('input[type=file]:visible:enabled');
     const nInputs = await photos.count();
-    if (nInputs !== 1) return await uploadViaChooser(page, files, saved, routeStillValid, catInfo, draft);
+    if (nInputs !== 1) return await uploadViaChooser(page, files, saved, routeStillValid, catInfo, draft, ()=>permit('fotos'));
     const reported = () => photos.evaluate(e => [...(e.files || [])].map(f => [f.name,f.size]));
     const expected = files.map(f => [f.name,f.buffer.length]);
     const matches = values => JSON.stringify(values) === JSON.stringify(expected);
@@ -1062,10 +1073,12 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
     if (!matches(current)) {
       if (current.length || saved.photoAttempt) return failure(step, 'Ya había fotos o un intento pendiente. Revísalas en pantalla para no duplicarlas.');
       if (await photos.getAttribute('multiple') === null && files.length !== 1) return failure(step, 'El control no acepta todas las fotos juntas.');
+      if(!await permit('fotos'))return failure(step,'La concesión de fotos venció. No cargué archivos.');
       saved.photoAttempt = true;
       await photos.setInputFiles(files.map(({name,mimeType,buffer})=>({name,mimeType,buffer})), { timeout: TIME });
       if (!await verifyWait(reported, matches)) return failure(step, 'No se pudo comprobar el archivo seleccionado. No repetí la subida.');
     }
+    if(!await permit('revision'))return failure('revision','La concesión de revisión venció. No confirmé ficha.');
     return await finish();
   } catch {
     if(saved)saved.ready=false;
@@ -1075,9 +1088,9 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
 
 // Abre el formulario de Marketplace en la pestaña de Atlas (nunca se le pide al dueño que lo abra).
 // Solo navega; no escribe ni pulsa nada. Si Facebook pide sesión o verificación, se detiene.
-export async function openMarketplaceForm(page, { target = MARKETPLACE, accepts = isMarketplaceForm, alive = () => true, timeout = 20_000 } = {}) {
+export async function openMarketplaceForm(page, { target = MARKETPLACE, accepts = isMarketplaceForm, alive = () => true, timeout = 20_000, fence } = {}) {
   if (accepts(page.url())) return { ok: true, navigated: false };
-  if (!alive()) return { ok: false, ...failure('formulario', 'Se pausó el control antes de abrir el formulario.') };
+  if (!alive()||(fence&&!await fence('formulario'))||!alive()) return { ok: false, ...failure('formulario', 'Se pausó el control antes de abrir el formulario.') };
   try {
     await page.goto(target, { waitUntil: 'domcontentloaded', timeout });
   } catch {
@@ -1342,11 +1355,11 @@ async function identidadDetallePropio(page,expected,fixtureOrigin){
  const unique=[...new Map(ids.map(x=>[x.listingId,x])).values()];
  return unique.length===1?{...unique[0],review:detail.review,age:detail.age}:null;
 }
-async function buscarRecibosPropios(page,expected,fixtureOrigin,{alive=()=>true,refresh=false}={}){
+async function buscarRecibosPropios(page,expected,fixtureOrigin,{alive=()=>true,refresh=false,authorize=async()=>true}={}){
  if(!alive()||!rutaVentaPropia(page.url(),fixtureOrigin))return null;
- if(refresh)try{await page.reload({waitUntil:'domcontentloaded',timeout:3000});}catch{return null;}
+ if(refresh)try{if(!await authorize()||!alive())return null;await page.reload({waitUntil:'domcontentloaded',timeout:3000});}catch{return null;}
  const buscador=await scopeBuscadorPropio(page,expected,fixtureOrigin);if(!buscador||!alive())return null;
- try{await buscador.field.fill(expected.title,{timeout:1500});await buscador.field.press('Enter',{timeout:1500});}catch{return null;}
+ try{if(!await authorize()||!alive())return null;await buscador.field.fill(expected.title,{timeout:1500});if(!await authorize()||!alive())return null;await buscador.field.press('Enter',{timeout:1500});}catch{return null;}
  // Wait for the explicitly filtered list to settle rather than use a stale
  // response. Two identical observations, no spinner and exact search value.
  const end=Date.now()+2200;let cards=null,prev=null,repeats=0;
@@ -1363,7 +1376,7 @@ async function buscarRecibosPropios(page,expected,fixtureOrigin,{alive=()=>true,
   if(Date.now()>deadline||!alive()||page.url()!==address||JSON.stringify(await tarjetasBusquedaPropia(page,expected))!==JSON.stringify(cards))return null;
   const titles=buscador.scope.getByText(expected.title,{exact:true}).filter({visible:true});
   if(await titles.count()!==cards.length)return null;
-  try{await titles.nth(index).click({timeout:1200});}catch{return null;}
+  try{if(!await authorize()||!alive())return null;await titles.nth(index).click({timeout:1200});}catch{return null;}
   let d=null;const until=Date.now()+1300;
   while(Date.now()<until&&alive()){d=await identidadDetallePropio(page,expected,fixtureOrigin);if(d)break;await new Promise(r=>setTimeout(r,100));}
   if(!d||out.some(x=>x.listingId===d.listingId)||d.review!==cards[index].review)return null;
@@ -1374,15 +1387,15 @@ async function buscarRecibosPropios(page,expected,fixtureOrigin,{alive=()=>true,
    if(await dialog.count()!==1)return null;
    const close=dialog.getByRole('button',{name:/^(cerrar|close)$/i}).filter({visible:true});
    if(!alive()||await close.count()!==1)return null;
-   try{await close.click({timeout:1200});}catch{return null;}
+   try{if(!await authorize()||!alive())return null;await close.click({timeout:1200});}catch{return null;}
   }else if(marketplaceItemIdentity(page.url(),fixtureOrigin)&&alive()){
-   try{await page.goBack({waitUntil:'domcontentloaded',timeout:2500});}catch{return null;}
+   try{if(!await authorize()||!alive())return null;await page.goBack({waitUntil:'domcontentloaded',timeout:2500});}catch{return null;}
   }else return null;
  }
  if(Date.now()>deadline||!alive()||page.url()!==address||JSON.stringify(await tarjetasBusquedaPropia(page,expected))!==JSON.stringify(cards))return null;
  return out;
 }
-export async function baselineReciboPropio(page,expected,fixtureOrigin,now=()=>new Date().toISOString(),alive=()=>true){
+export async function baselineReciboPropio(page,expected,fixtureOrigin,now=()=>new Date().toISOString(),alive=()=>true,authorize=async()=>true){
  const candidates=(page?.context?.().pages?.()||[]).filter(p=>p!==page&&!p.isClosed()&&rutaVentaPropia(p.url(),fixtureOrigin));
  if(candidates.length!==1)return null;
  const at=now();
@@ -1391,11 +1404,11 @@ export async function baselineReciboPropio(page,expected,fixtureOrigin,now=()=>n
  if(cards&&rutaVentaPropia(candidates[0].url(),fixtureOrigin))return {at,ids:cards.map(c=>c.listingId).sort()};
  if(!alive())return null;
  let buscados=null;
- try{buscados=await buscarRecibosPropios(candidates[0],expected,fixtureOrigin,{alive});}catch{}
- finally{if(alive()&&!page.isClosed())await page.bringToFront().catch(()=>{});}
+ try{buscados=await buscarRecibosPropios(candidates[0],expected,fixtureOrigin,{alive,authorize});}catch{}
+ finally{if(alive()&&!page.isClosed()&&await authorize())await page.bringToFront().catch(()=>{});}
  return buscados?{at:now(),ids:buscados.map(c=>c.listingId).sort(),metodo:'busqueda_propietario'}:null;
 }
-export async function nuevoReciboPropio(page,expected,receipt,fixtureOrigin,observadoAt,alive=null){
+export async function nuevoReciboPropio(page,expected,receipt,fixtureOrigin,observadoAt,alive=null,authorize=async()=>true){
  const b=receipt?.baselinePropio,at=receipt?.intentoAt;
  const tiempoBase=Date.parse(b?.at),tiempoClic=Date.parse(at),tiempoObs=Date.parse(observadoAt);
  // The bound ledger records the snapshot before the only final click.
@@ -1408,8 +1421,8 @@ export async function nuevoReciboPropio(page,expected,receipt,fixtureOrigin,obse
  if(b.metodo==='busqueda_propietario'){
   const tabs=(page.context().pages()||[]).filter(p=>p!==page&&!p.isClosed()&&rutaVentaPropia(p.url(),fixtureOrigin));
   if(tabs.length!==1||!alive||!alive())return null;
-  try{now=await buscarRecibosPropios(tabs[0],expected,fixtureOrigin,{alive,refresh:true});}catch{}
-  finally{if(alive()&&!page.isClosed())await page.bringToFront().catch(()=>{});}
+  try{now=await buscarRecibosPropios(tabs[0],expected,fixtureOrigin,{alive,refresh:true,authorize});}catch{}
+  finally{if(alive()&&!page.isClosed()&&await authorize())await page.bringToFront().catch(()=>{});}
  }else now=await instantaneaRecibosPropios(page,expected,fixtureOrigin);
  if(!now)return null;
  if(b.ids.some(id=>!now.some(c=>c.listingId===id)))return null;
@@ -1575,13 +1588,14 @@ export async function ciudadVisibleDeFichaMarketplace(page) {
 }
 
 // Select one explicit city from the real list; typing alone never passes verification.
-async function selectMarketplaceCity(page, city, requested, alive) {
+async function selectMarketplaceCity(page, city, requested, alive, authorize = async()=>true) {
   if (await verifiedMarketplaceCity(page, city)) return true;
   if (!alive()) return false;
   const fields = cityFields(page);
   if (await fields.count() !== 1) return false;
   const field = fields.first();
   if (typeof requested !== 'string' || !await field.isEditable()) return false;
+  if(!await authorize()||!alive())return false;
   await field.fill(requested.trim(), { timeout: 1500 });
   const options = page.getByRole('option').filter({ visible: true });
   await options.first().waitFor({ timeout: 2200 }).catch(() => {});
@@ -1592,6 +1606,7 @@ async function selectMarketplaceCity(page, city, requested, alive) {
     if (ciudadOpcionExacta(label, city)) exact.push(opt);
   }
   if (exact.length !== 1 || !alive()) return false;
+  if(!await authorize()||!alive())return false;
   await exact[0].click({ timeout: 1800 });
   const until = Date.now() + 1800;
   do {
@@ -1614,7 +1629,7 @@ async function buttonNames(page) {
   return (await page.getByRole('button').filter({ visible: true }).evaluateAll(els => els.map(e => (e.innerText || e.getAttribute('aria-label') || '').trim().split('\n')[0]).filter(Boolean)).catch(() => [])).slice(0, 25);
 }
 
-export async function publishMarketplaceDraft(page, expected, { accepts = isMarketplaceForm, alive = () => true, ledger, now = () => new Date().toISOString(), waitMs = 25_000, fixtureOrigin, owner, monitor } = {}) {
+export async function publishMarketplaceDraft(page, expected, { accepts = isMarketplaceForm, alive = () => true, ledger, now = () => new Date().toISOString(), waitMs = 25_000, fixtureOrigin, owner, monitor, fence } = {}) {
   const etapaMonitor=async etapa=>{try{await monitor?.(etapa);}catch{}};
   const base = { ready: false, published: false };
   const out = (step, reason, extra = {}) => ({ ...base, step, reason, ...extra });
@@ -1656,7 +1671,8 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
   const expectedCity = cityKey(expected.city);
   const failCity = () => out('ubicacion', 'No pude comprobar que la ciudad seleccionada coincida exactamente con la del plan aprobado. No publiqué.');
   const sigue = () => accepts(page.url()) && alive();
-  if (!expectedCity || !await selectMarketplaceCity(page, expectedCity, expected.city, sigue).catch(() => false)) return failCity();
+  const permit=async step=>alive()&&(!fence||await fence(step))&&alive();
+  if (!expectedCity || !await selectMarketplaceCity(page, expectedCity, expected.city, sigue, ()=>permit('ubicacion')).catch(() => false)) return failCity();
   await etapaMonitor('ubicacion');
   if(saved.resume){
     const current=await firmaVerificada(page,saved.resume.draft,saved.photoCount,saved.resume.category,saved.resume.anteriores,saved.resume.proof.tipo,saved.resume.visuales,saved.resume.rastreo).catch(()=>null);
@@ -1681,7 +1697,7 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
       await etapaMonitor(null);
       // Anotar ANTES de pulsar: si algo falla después, jamás se repite.
       baseline = await bodyText(page);
-      if(Number.isSafeInteger(owner)&&owner>0)baselinePropio=await baselineReciboPropio(page,expected,fixtureOrigin,now,sigue);
+      if(Number.isSafeInteger(owner)&&owner>0)baselinePropio=await baselineReciboPropio(page,expected,fixtureOrigin,now,sigue,()=>permit('baseline'));
       // The dedicated seller search cannot authorize a changed form.
       if(!sigue()||!await verifiedMarketplaceCity(page,expectedCity,paso>0).catch(()=>false))return failCity();
       intentoAt = now();
@@ -1689,6 +1705,7 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
       try { ledger.set(key, { estado: 'intentando', at: intentoAt, intentoAt, productId:expected.productId, title:expected.title, price:expected.price, city:expected.city, owner, requiereIdentidadPropia:Number.isSafeInteger(owner)&&owner>0, ...(baselinePropio?{baselinePropio}:{}) }); }
       catch { await cerrarObservacionToast(page,tokenToast); return out('registro_no_disponible', 'No pude guardar el intento para evitar duplicados. No pulsé Publicar.'); }
       if (!sigue()) { saved.resume?.rastreo?.cerrar(); await cerrarObservacionToast(page,tokenToast); return out('formulario','El control cambió antes del clic. No pulsé Publicar.'); }
+      if(!await permit('publicar')||!sigue()){saved.resume?.rastreo?.cerrar();await cerrarObservacionToast(page,tokenToast);return out('fence','No confirmé la concesión final; no pulsé Publicar. Intento reservado para revisión.');}
       await pub.loc.click({ timeout: 4000 }).catch(() => {});
       clickedPublish = true;
       // Desde la reserva y el único clic no se vuelve a verificar/cargar
@@ -1702,6 +1719,7 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
     if (!next.enabled) return out('siguiente', 'Siguiente está deshabilitado: falta completar algo en la ficha. No lo pulsé.', { botones: await buttonNames(page) });
     if (!await verifiedMarketplaceCity(page, expectedCity, paso > 0).catch(() => false) || !sigue()) return failCity();
     await etapaMonitor(null);
+    if(!await permit('siguiente')||!sigue())return out('fence','Concesión vencida antes de Siguiente. No publiqué.');
     await next.loc.click({ timeout: 4000 });
     await new Promise(r => setTimeout(r, 1500));
   }
@@ -1715,6 +1733,7 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
     try { ledger.set(key, { intentoAt, productId:expected.productId, title:expected.title, price:expected.price, city:expected.city, owner, requiereIdentidadPropia:Number.isSafeInteger(owner)&&owner>0, toastFresco, ...(baselinePropio?{baselinePropio}:{}), ...value }); } catch {}
   };
   while (Date.now() < deadline) {
+    if(fence&&!alive())break;
     await new Promise(r => setTimeout(r, 150));
     let pathname = '';
     const address = page.url();
@@ -1731,7 +1750,7 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
     const errNow = PUBLISH_ERROR.exec(after);
     if(sellerList&&baselinePropio&&!errNow&&(!consultaBusquedaHecha||baselinePropio.metodo!=='busqueda_propietario')){
       consultaBusquedaHecha=true;
-      const nuevo=await nuevoReciboPropio(page,expected,{baselinePropio,intentoAt},fixtureOrigin,now(),alive);
+      const nuevo=await nuevoReciboPropio(page,expected,{baselinePropio,intentoAt},fixtureOrigin,now(),alive,()=>permit('recibo'));
       if(nuevo){guardarResultado({estado:'en_revision',...nuevo,at:now()});await cerrarObservacionToast(page,tokenToast);return {ready:true,published:true,estado:'en_revision',...nuevo,step:'en_revision'};}
     }
 
