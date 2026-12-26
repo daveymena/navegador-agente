@@ -513,23 +513,23 @@ async function fotoVisualDocumento(page,expected,anteriores,visuales,rastreo){
   const fuentes=region?.filter(src=>!anteriores.urls.includes(src));
   if(!region)return {reason:'galeria_sin_region'};
   if(!fuentes||fuentes.length!==expected||new Set(fuentes).size!==expected)return {reason:'galeria_conteo'};
-  const samples=await muestrasVisiblesMarketplace(page,anteriores.urls);
+  const samples=fuentes.every(s=>/^https:\/\//i.test(s))?[]:await muestrasVisiblesMarketplace(page,anteriores.urls);
   if(!samples)return {reason:'galeria'};
   const chosen=[];
   for(let i=0;i<fuentes.length;i++){
-    let sample=samples.find(s=>s.src===fuentes[i]);
+    const remoto=/^https:\/\//i.test(fuentes[i]);
+    let sample=remoto?null:samples.find(s=>s.src===fuentes[i]);
     if(!sample){
       const elementos=gallery.adjuntos?.filter(x=>x?.src===fuentes[i]);
       if(elementos?.length!==1)return {reason:'adjunto_ambiguo'};
-      // Si la X pertenece a la fila y tapa una esquina, la captura visual
-      // no puede probar todos los píxeles. Una fuente raster LOCAL exacta del
-      // adjunto (blob/data) sí permite comprobar el archivo completo.
-      sample=await muestraCssLocalConControl(page,elementos[0],visuales[i]);
-      if(!sample)sample=await muestraAdjuntoRemotoCompleto(page,elementos[0],visuales[i],rastreo,fotosVisibles);
-      // Una capa hermana dudosa o crop contradicho no se convierte en
-      // una prueba alternativa: la evidencia nueva exige ambas comprobaciones.
-      const contradiccionRemota=/^https:\/\//i.test(elementos[0].src)&&(rastreo?.requiereCrop?.(elementos[0].src)||/^(?:dom_crop_|dom_hit_hermano|dom_superpuesto_pintura)/.test(rastreo?.diagnostico(elementos[0].src)||''));
-      if(!sample&&!contradiccionRemota)sample=await muestraAdjuntoVisibleMarketplace(page,elementos[0],visuales[i]);
+      if(remoto){
+        // Siempre cuerpo completo observado del IMG remoto exacto. Una
+        // captura, canvas o vista previa jamás sustituye esa prueba.
+        sample=await muestraAdjuntoRemotoCompleto(page,elementos[0],visuales[i],rastreo,fotosVisibles);
+      }else{
+        sample=await muestraCssLocalConControl(page,elementos[0],visuales[i]);
+        if(!sample)sample=await muestraAdjuntoVisibleMarketplace(page,elementos[0],visuales[i]);
+      }
     }
     if(!sample){
       // Solo clase del origen, nunca URL o datos de la imagen. Permite
@@ -817,127 +817,15 @@ export async function inspectMarketplaceDraft(page, draft, count, {
   return { state: 'ready', files: count, categoria: saved.resume.category, ...(ciudad ? { ciudad } : {}) };
 }
 
-// Aparta el puntero de la galería antes de volver a medir píxeles: una
-// miniatura legítima puede quedar atenuada por el estado visual del ratón.
-// Solo un punto neutro visible; no se toca el DOM ni se pulsa ningún control.
-async function despejarPunteroAdjuntos(page,epoch,alive){
-  if(!alive())return false;
-  const punto=await page.evaluate(epoch=>{
-    if(performance.timeOrigin!==epoch)return null;
-    const W=innerWidth,H=innerHeight;
-    const interactivo='a,button,input,textarea,select,label,img,video,canvas,svg,[role],[contenteditable="true"],[tabindex]';
-    for(const y of [2,Math.max(2,H-3),Math.round(H*.1),Math.round(H*.9)])
-      for(const x of [2,Math.max(2,W-3),Math.round(W*.5),Math.round(W*.9)]){
-        const e=document.elementFromPoint(x,y);
-        if(e&&!e.closest(interactivo)&&(e===document.body||e===document.documentElement||!e.querySelector('img[src],img[srcset]'))&&getComputedStyle(e).cursor!=='pointer')return{x,y};
-      }
-    return null;
-  },epoch).catch(()=>null);
-  if(!punto||!alive())return false;
-  await page.mouse.move(punto.x,punto.y);
-  return alive();
-}
-
-// Fallback exclusivamente de presentación. Facebook tiene botones «Ver
-// foto ...» separados de «Suprimir foto ...»; solo si todos son inequívocos
-// y están en la misma sección Vista previa (nunca el formulario de carga).
-// Se activa cada foto y se regresa a la primera. La firma de la galería
-// original se verifica después exactamente como siempre; no se acepta una
-// imagen oscura, sustituida, ausente o ambigua por haber visto el carrusel.
-async function refrescarCarruselAdjuntos(page,saved,alive){
-  const n=saved.photoCount,epoch=saved.resume.anteriores.epoch;
-  if(n<2||n>8||!alive())return null;
-  const initial=await fotosVisibles(page).catch(()=>null);
-  if(initial?.epoch!==epoch||initial.rows?.length!==n||!initial.adjuntos?.every(Boolean))return null;
-  const unchanged=async()=>{
-    if(!alive())return false;
-    const g=await fotosVisibles(page).catch(()=>null);
-    return g?.epoch===epoch&&JSON.stringify(g.rows)===JSON.stringify(initial.rows)&&g.adjuntos?.every(Boolean)&&alive();
-  };
-  async function comprobarControles(){
-    return page.evaluate(({epoch,n})=>{
-      if(performance.timeOrigin!==epoch)return null;
-      const visible=e=>!!e.getClientRects().length&&getComputedStyle(e).visibility==='visible'&&getComputedStyle(e).display!=='none';
-      const nombre=e=>(e.getAttribute('aria-label')||String(e.getAttribute('aria-labelledby')||'').split(/\s+/).filter(Boolean).map(id=>document.getElementById(id)?.innerText||'').join(' ').trim()||e.getAttribute('title')||e.innerText||'').trim();
-      const todos=[...document.querySelectorAll('button,[role="button"]')], controles=todos.filter(visible);
-      const encabezados=[...document.querySelectorAll('h1,h2,h3,h4,[role="heading"],span,div')].filter(e=>visible(e)&&/^(?:vista previa(?: de la publicaci[oó]n)?|preview)$/i.test((e.innerText||'').trim())&&![...e.children].some(x=>visible(x)&&/^(?:vista previa(?: de la publicaci[oó]n)?|preview)$/i.test((x.innerText||'').trim())));
-      if(encabezados.length!==1)return null;
-      const seguro=e=>!!e&&e!==document.body&&e!==document.documentElement&&
-        !e.querySelector('input,textarea,select,[role="textbox"],[role="combobox"]')&&
-        !controles.some(b=>e.contains(b)&&/^(?:suprimir|quitar|eliminar|remove|delete) (?:foto|photo|imagen|image)/i.test(nombre(b)));
-      const principal=region=>{
-        const imgs=[...region.querySelectorAll('img[src],img[srcset]')].filter(e=>visible(e)&&e.complete&&e.naturalWidth).map(e=>{const r=e.getBoundingClientRect();return{src:e.currentSrc,area:r.width*r.height};}).filter(e=>e.area>=576).sort((a,b)=>b.area-a.area);
-        return imgs[0]&&(!imgs[1]||imgs[0].area>=2*imgs[1].area)?imgs[0].src:null;
-      };
-      const usable=b=>!b.disabled&&b.getAttribute('aria-disabled')!=='true';
-      // Buscamos desde el encabezado. Nunca se llega a un ancestro con el
-      // formulario, por lo que «Siguiente» del envío queda fuera.
-      for(let region=encabezados[0].parentElement;seguro(region);region=region.parentElement){
-        const bs=controles.filter(b=>region.contains(b)), botones=[];
-        for(let i=1;i<=n;i++){
-          const pat=new RegExp('^(?:ver foto|ver imagen|view photo|view image) '+i+'(?: (?:de|of) '+n+')?$','i');
-          const m=bs.filter(b=>pat.test(nombre(b)));
-          if(m.length!==1||!usable(m[0]))break;botones.push(m[0]);
-        }
-        const main=principal(region);if(!main)continue;
-        if(botones.length===n)return{tipo:'numerado',indices:botones.map(b=>todos.indexOf(b)),main};
-        // Flechas explícitamente de imagen o Anterior/Siguiente dentro de
-        // esta misma zona acotada, no botones de formulario.
-        const anterior=bs.filter(b=>/^(?:anterior(?: foto| imagen)?|foto anterior|imagen anterior|previous(?: photo| image)?)$/i.test(nombre(b)));
-        const siguiente=bs.filter(b=>/^(?:siguiente(?: foto| imagen)?|foto siguiente|imagen siguiente|next(?: photo| image)?)$/i.test(nombre(b)));
-        if(anterior.length===1&&siguiente.length===1&&usable(anterior[0])&&usable(siguiente[0]))return{tipo:'flechas',indices:[todos.indexOf(anterior[0]),todos.indexOf(siguiente[0])],main};
-      }
-      return null;
-    },{epoch,n}).catch(()=>null);
-  }
-  const inicio=await comprobarControles();
-  if(!inicio)return null;
-  // La vista no se refresca para tratar de reparar un archivo distinto.
-  // Primero prueba el cuerpo de cada adjunto inequívoco ya recibido.
-  for(let j=0;j<n;j++){
-    if(!await unchanged())return false;
-    const d=await diagnosticarAdjuntoRemotoDetenido(page,initial.adjuntos[j],j,saved.resume.visuales,saved.resume.rastreo,fotosVisibles);
-    if(d.dom!=='observado'||d.cuerpo!=='observado'||!d.ratioEsperada||!d.cuerpoMetricas?.ratioCoincide||
-      d.cuerpoMetricas.coincidencias.length!==1||d.cuerpoMetricas.coincidencias[0]!==j+1)return false;
-  }
-  const pasos=inicio.tipo==='numerado'?[...Array.from({length:n-1},(_,j)=>j+1),0]:[...Array(n-1).fill(1),...Array(n-1).fill(0)];
-  const vistas=[inicio.main];let ok=true;
-  for(let k=0;k<pasos.length;k++){
-    const i=pasos[k],prev=await comprobarControles();
-    if(!await unchanged()||!prev||prev.tipo!==inicio.tipo||prev.indices.length!==inicio.indices.length){ok=false;break;}
-    // Revalidar el índice inmediatamente antes del clic, sin seleccionar un
-    // elemento diferente si cambia la estructura (no usar coordenadas).
-    const control=page.locator('button,[role="button"]').nth(prev.indices[i]);
-    if(!await control.isVisible()||!await control.isEnabled()||!alive()){ok=false;break;}
-    const estado=await comprobarControles();if(!estado||estado.tipo!==prev.tipo||estado.indices[i]!==prev.indices[i]||estado.main!==prev.main){ok=false;break;}
-    try{await control.click({timeout:TIME});}catch{ok=false;break;}
-    let post=null;
-    for(let j=0;j<6&&await unchanged();j++){
-      await new Promise(r=>setTimeout(r,180));post=await comprobarControles();
-      if(post&&post.tipo===inicio.tipo&&post.main!==prev.main)break;
-    }
-    if(!post||post.tipo!==inicio.tipo||post.main===prev.main){ok=false;break;}
-    if(k<n-1){if(vistas.includes(post.main)){ok=false;break;}vistas.push(post.main);}
-    else if(post.main!==vistas[inicio.tipo==='numerado'?0:pasos.length-1-k]){ok=false;break;}
-  }
-  if(!ok||!await unchanged())return false;
-  await despejarPunteroAdjuntos(page,epoch,alive);
-  return unchanged();
-}
-
-async function guardarContinuidad(page, saved, draft, catInfo,routeStillValid) {
+async function guardarContinuidad(page, saved, draft, catInfo) {
   if (!saved.resume) return;
   saved.resume.category = normalize(catInfo.chosen || draft.category.at(-1));
-  // Esperar evidencia sin volver a cargar archivos. Ante atenuación visual
-  // primero apartamos el ratón; si persiste, refrescamos solo el visor.
-  let aparto=false,carrusel=false;
-  for(let i=0;i<8&&routeStillValid();i++){
+  // Facebook puede mostrar el contador antes de renderizar las miniaturas.
+  // Esperar la evidencia sin volver a cargar archivos.
+  for(let i=0;i<8;i++){
     saved.resume.proof=await firmaVerificada(page,draft,saved.photoCount,saved.resume.category,
       saved.resume.anteriores,'visual',saved.resume.visuales,saved.resume.rastreo).catch(()=>null);
     if(saved.resume.proof?.huella)return true;
-    const oscura=['dom_oculto','dom_crop_diferente'].includes(saved.resume.proof?.evidenciaRespuesta);
-    if(oscura&&!aparto){aparto=true;await despejarPunteroAdjuntos(page,saved.resume.anteriores.epoch,routeStillValid).catch(()=>false);}
-    else if(oscura&&!carrusel&&i>=2){carrusel=true;const refresco=await refrescarCarruselAdjuntos(page,saved,routeStillValid).catch(()=>false);if(refresco===false)return false;}
     if(i<7)await new Promise(r=>setTimeout(r,500));
   }
   return false;
@@ -1015,7 +903,7 @@ async function falloPreparacion(page,saved,routeStillValid){
   const tipo=saved.resume?.proof?.origenAdjunto;
   const origenAdjunto=typeof tipo==='string'&&/^(css|img)_(blob|data|remoto|otro)$/.test(tipo)?tipo:null;
   const evidencia=saved.resume?.proof?.evidenciaRespuesta;
-  const evidenciaRespuesta=['rastreo_cerrado','sin_respuesta_observada','solicitudes_ambiguas','respuesta_observada','vinculo_no_verificado','dom_no_verificado','dom_fuente','dom_geometria','dom_proporcion_fuente','dom_ajuste','dom_control','dom_control_geometria','dom_control_oculto','dom_oculto','dom_transformacion','dom_recorte_css','dom_pseudo_superpuesto','dom_estructura','dom_superpuesto_hit','dom_hit_fila','dom_hit_ancestro_fuera','dom_hit_hermano','dom_hit_hermano_tipo','dom_hit_hermano_rol','dom_hit_hermano_vinculo_control','dom_hit_hermano_fondo','dom_hit_hermano_sombra','dom_hit_hermano_borde','dom_hit_hermano_filtro','dom_hit_hermano_mascara','dom_hit_hermano_mezcla','dom_hit_hermano_visibilidad','dom_hit_hermano_texto','dom_hit_hermano_pseudo','dom_hit_hermano_vinculo_fila','dom_hit_hermano_puntero','dom_hit_hermano_profundidad','dom_hit_otro','dom_crop_cuerpo','dom_crop_limite','dom_crop_captura','dom_crop_geometria','dom_crop_insuficiente','dom_crop_diferente','dom_superpuesto_pintura','dom_visibilidad_insuficiente','dom_limite','cabeceras_no_verificables','tamano_no_verificable','cuerpo_no_disponible','decodificacion_no_verificada'].includes(evidencia)?evidencia:null;
+  const evidenciaRespuesta=['rastreo_cerrado','sin_respuesta_observada','solicitudes_ambiguas','respuesta_observada','vinculo_no_verificado','dom_no_verificado','dom_fuente','dom_geometria','dom_proporcion_fuente','dom_ajuste','dom_control','dom_control_geometria','dom_control_oculto','dom_oculto','dom_transformacion','dom_recorte_css','dom_pseudo_superpuesto','dom_estructura','dom_superpuesto_hit','dom_hit_fila','dom_hit_ancestro_fuera','dom_hit_hermano','dom_hit_hermano_tipo','dom_hit_hermano_rol','dom_hit_hermano_vinculo_control','dom_hit_hermano_fondo','dom_hit_hermano_sombra','dom_hit_hermano_borde','dom_hit_hermano_filtro','dom_hit_hermano_mascara','dom_hit_hermano_mezcla','dom_hit_hermano_visibilidad','dom_hit_hermano_texto','dom_hit_hermano_pseudo','dom_hit_hermano_vinculo_fila','dom_hit_hermano_puntero','dom_hit_hermano_profundidad','dom_hit_otro','dom_crop_cuerpo','dom_crop_limite','dom_crop_captura','dom_crop_geometria','dom_crop_insuficiente','dom_crop_diferente','dom_superpuesto_pintura','dom_visibilidad_insuficiente','dom_limite','cabeceras_no_verificables','tamano_no_verificable','cuerpo_no_disponible','decodificacion_no_verificada','cuerpo_identidad_distinta','adjunto_ambiguo'].includes(evidencia)?evidencia:null;
   const diagnFis=['pixeles_no_verificables','galeria','galeria_cambio','sin_evidencia'].includes(d.diagnosticoFicha);
   const capasAdjuntas=diagnFis?await diagnosticarCapasAdjuntas(page,saved,routeStillValid).catch(()=>null):null;
   if(capasAdjuntas)console.warn('[Marketplace] diagnostico_adjuntos '+JSON.stringify(capasAdjuntas));
@@ -1054,7 +942,7 @@ async function uploadViaChooser(page, files, saved, routeStillValid, catInfo, dr
   if (!result.ready) return result;
   saved.ready = true;
   saved.photoCount = files.length;
-  if(saved.resume&&!await guardarContinuidad(page,saved,draft,catInfo,routeStillValid)){saved.ready=false;return await falloPreparacion(page,saved,routeStillValid);}
+  if(saved.resume&&!await guardarContinuidad(page,saved,draft,catInfo)){saved.ready=false;return await falloPreparacion(page,saved,routeStillValid);}
   return { ready: true, published: false, step: 'revision', files: files.length, url: page.url(), ciudad: await ciudadVisibleDeFichaMarketplace(page), ...(catInfo.chosen ? { categoria: catInfo.chosen } : {}), ...(catInfo.fuzzy ? { categoriaAjustada: catInfo.fuzzy } : {}) };
 }
 
@@ -1146,7 +1034,7 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
       saved.ready = true;
       saved.photoCount = files.length;
       await etapaMonitor('revision');
-      if(saved.resume&&!await guardarContinuidad(page,saved,draft,catInfo,routeStillValid)){
+      if(saved.resume&&!await guardarContinuidad(page,saved,draft,catInfo)){
         saved.ready=false;
         return await falloPreparacion(page,saved,routeStillValid);
       }
