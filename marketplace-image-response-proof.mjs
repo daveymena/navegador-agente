@@ -167,30 +167,41 @@ export async function muestraAdjuntoRemotoCompleto(page,adjunto,esperada,rastreo
     // Admitir sólo una cadena cercana, vacía y estrictamente no pintada;
     // nunca otra imagen, icono, texto, botón pintado, filtro o máscara.
     const neutra=a=>{
-      if(!(a instanceof HTMLElement)||!a.matches('div,span,button,a,label')||a.matches('[role="img"]')||
-        a.contains(el)||el.contains(a)||a.contains(control)||control.contains(a))return false;
+      if(!(a instanceof HTMLElement)||!a.matches('div,span,button,a,label'))return 'tipo';
+      if(a.matches('[role="img"]'))return 'rol';
+      if(a.contains(el)||el.contains(a)||a.contains(control)||control.contains(a))return 'vinculo_control';
       const st=getComputedStyle(a);
       const contorno=sty=>parseFloat(sty.outlineWidth)>0&&sty.outlineStyle!=='none'&&!transparente(sty.outlineColor);
-      const pinta=sty=>sty.backgroundImage!=='none'||!transparente(sty.backgroundColor)||sty.boxShadow!=='none'||
-        bordePintado(sty)||contorno(sty)||sty.filter!=='none'||(sty.backdropFilter&&sty.backdropFilter!=='none')||
-        sty.maskImage!=='none'||sty.mixBlendMode!=='normal'||sty.textShadow!=='none';
-      if(st.visibility!=='visible'||st.display==='none'||Number(st.opacity)<=0||pinta(st)||
-        [...a.childNodes].some(n=>n.nodeType===Node.TEXT_NODE&&n.textContent.trim()))return false;
+      const pinta=sty=>{
+        if(sty.backgroundImage!=='none'||!transparente(sty.backgroundColor))return 'fondo';
+        if(sty.boxShadow!=='none'||sty.textShadow!=='none')return 'sombra';
+        if(bordePintado(sty)||contorno(sty))return 'borde';
+        if(sty.filter!=='none'||(sty.backdropFilter&&sty.backdropFilter!=='none'))return 'filtro';
+        if(sty.maskImage!=='none')return 'mascara';
+        if(sty.mixBlendMode!=='normal')return 'mezcla';
+        return null;
+      };
+      if(st.visibility!=='visible'||st.display==='none'||Number(st.opacity)<=0)return 'visibilidad';
+      const pintura=pinta(st);if(pintura)return pintura;
+      if([...a.childNodes].some(n=>n.nodeType===Node.TEXT_NODE&&n.textContent.trim()))return 'texto';
       for(const pseudo of ['::before','::after']){
         const ps=getComputedStyle(a,pseudo);
         if(ps.content!=='none'&&ps.content!=='normal'&&ps.display!=='none'&&ps.visibility==='visible'&&Number(ps.opacity)>0&&
-          (!['""',"''"].includes(ps.content)||pinta(ps)))return false;
+          (!['""',"''"].includes(ps.content)||pinta(ps)))return 'pseudo';
       }
-      return true;
+      return null;
     };
     const hermanaNeutra=top=>{
-      if(!top||!fila||!fila.contains(top)||top.contains(el)||getComputedStyle(top).pointerEvents==='none')return false;
+      if(!top||!fila||!fila.contains(top)||top.contains(el))return 'vinculo_fila';
+      if(getComputedStyle(top).pointerEvents==='none')return 'puntero';
       let a=top,profundidad=0;
       while(a&&!a.contains(el)){
-        if(++profundidad>5||!fila.contains(a)||!neutra(a))return false;
+        if(++profundidad>5)return 'profundidad';
+        if(!fila.contains(a))return 'vinculo_fila';
+        const problema=neutra(a);if(problema)return problema;
         a=a.parentElement;
       }
-      return !!a&&fila.contains(a);
+      return a&&fila.contains(a)?null:'vinculo_fila';
     };
     for(const fx of puntos)for(const fy of puntos){
       const x=r.left+fx*r.width,y=r.top+fy*r.height,top=document.elementFromPoint(x,y);
@@ -199,13 +210,14 @@ export async function muestraAdjuntoRemotoCompleto(page,adjunto,esperada,rastreo
       // píxeles del IMG. Se exige luego prueba visual independiente.
       if(c.pointerEvents==='none'&&areaHit&&top===areaHit&&top!==el){visibles++;ancestros++;continue;}
       if(top&&(top===control||control.contains(top))){adornos++;continue;}
-      if(hermanaNeutra(top)){visibles++;hermanos++;continue;}
+      const diagnosticoHermana=hermanaNeutra(top);
+      if(!diagnosticoHermana){visibles++;hermanos++;continue;}
       // Missing hits ONLY at opposite corner quadrants and on an ancestor;
       // an image/foreign overlay or any central/edge-middle hole is a fail.
       const esquina=(fx<.18||fx>.82)&&(fy<.18||fy>.82);
       if(esquina&&redondeado&&top?.contains(el)&&(c.pointerEvents!=='none'||fila?.contains(top))){adornos++;continue;}
       if(top?.contains(el))return fallo('dom_hit_ancestro_fuera');
-      if(top&&fila?.contains(top))return fallo('dom_hit_hermano');
+      if(top&&fila?.contains(top))return fallo('dom_hit_hermano_'+diagnosticoHermana);
       return fallo('dom_hit_otro');
     }
     if(visibles<65||visibles+adornos!==81)return fallo('dom_visibilidad_insuficiente');
