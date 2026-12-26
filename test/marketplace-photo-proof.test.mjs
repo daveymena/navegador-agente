@@ -191,3 +191,44 @@ test('contador confirmado, galería no identificada: diagnostica fase fotos ante
  assert.deepEqual(await obs(page),[1,0,0]);
  }finally{await browser.close();}
 });
+
+pngs.cyan='iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAYElEQVR4nO3PQQ0AIBDAMMC/50MEj4ZkVbDtNbN+dnTAqwa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0C2EZAn62Z4t/AAAAAElFTkSuQmCC';
+
+pngs.yellow='iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAX0lEQVR4nO3PQQ0AIBDAMMC/50MEj4ZkVbDtmfW1owNeNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaBdYxcCfrypRaAAAAAASUVORK5CYII=';
+
+test('Produccion #22: cinco controles Suprimir foto N de 5, dos contadores y selectores de imagen y video', {timeout:60000},async()=>{
+ const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_EXECUTABLE_PATH,args:['--no-sandbox']});
+ try {
+  const page=await browser.newPage();
+  const fixture=html(true)
+    .replace('Añadir fotos','Añade una foto')
+    .replace('<div id=count>Fotos · 0/10</div>','<h3 id=count>Fotos · 0/10 Puedes añadir un máximo de 10 fotos</h3><div role=status id=ann>Se han adjuntado 0 fotos</div>')
+    .replace('</section>','</section><input id=video type=file accept="video/*" hidden>')
+    .replace("document.getElementById('count').textContent='Fotos · '+ev.target.files.length+'/10';","document.getElementById('count').textContent='Fotos · '+ev.target.files.length+'/10 Puedes añadir un máximo de 10 fotos';document.getElementById('ann').textContent='Se han adjuntado '+ev.target.files.length+' fotos';")
+    .replace("btn.setAttribute('aria-label','Quitar foto');","btn.setAttribute('aria-label','Suprimir foto '+(gallery.children.length+1)+' de '+ev.target.files.length);")
+    .replace("row.append(img);","row.style.cssText='position:relative;width:64px;height:64px';const tile=document.createElement('div');tile.style.cssText='width:64px;height:64px;background-repeat:no-repeat;background-size:cover';tile.style.backgroundImage='url('+img.src+')';tile.className='tile';row.append(tile);")
+    .replace("btn.type='button';row.append(btn);","btn.type='button';btn.textContent='×';btn.style.cssText='position:absolute;right:0;top:0;width:18px;height:18px;padding:0';row.append(btn);");
+  await page.setContent(fixture);
+  const colors=['red','green','blue','cyan','yellow'];
+  const r=await prepareMarketplaceDraft(page,draft,colors.map(file),params);
+  assert.equal(r.ready,true,JSON.stringify(r));
+  assert.equal((await inspectMarketplaceDraft(page,draft,5,params)).state,'ready');
+  const ledger={get:()=>null,set:()=>{throw Error('QA no publica')}};
+  const prior=await publishMarketplaceDraft(page,{...draft,city:'Cali',aprobacion:'qa-incidente-22-001'}, {...params,ledger});
+  assert.equal(prior.step,'registro_no_disponible',JSON.stringify(prior));assert.deepEqual(await obs(page),[1,0,0]);
+  await page.locator('#gallery').evaluate(el=>el.prepend(el.lastElementChild));
+  assert.equal((await inspectMarketplaceDraft(page,draft,5,params)).state,'blocked');
+  await page.locator('#gallery').evaluate(el=>el.append(el.firstElementChild));
+  assert.equal((await inspectMarketplaceDraft(page,draft,5,params)).state,'ready');
+  await page.locator('#gallery button').first().evaluate(el=>el.setAttribute('aria-label','Suprimir foto 2 de 5'));
+  assert.equal((await inspectMarketplaceDraft(page,draft,5,params)).state,'blocked');
+  await page.locator('#gallery button').first().evaluate(el=>el.setAttribute('aria-label','Suprimir foto 1 de 5'));
+  assert.equal((await inspectMarketplaceDraft(page,draft,5,params)).state,'ready');
+  await page.locator('#ann').evaluate(el=>el.textContent='Se han adjuntado 4 fotos');
+  assert.equal((await inspectMarketplaceDraft(page,draft,5,params)).state,'blocked');
+  await page.locator('#ann').evaluate(el=>el.textContent='Se han adjuntado 5 fotos');
+  await page.locator('#gallery .tile').first().evaluate((el,src)=>el.style.backgroundImage='url('+src+')',imgSrc('green'));
+  assert.equal((await inspectMarketplaceDraft(page,draft,5,params)).state,'blocked');
+  assert.deepEqual(await obs(page),[1,0,0]);
+ }finally{await browser.close();}
+});
