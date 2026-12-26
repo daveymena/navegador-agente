@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {createHash} from 'node:crypto';
+import {EventEmitter} from 'node:events';
+import {iniciarRastreoAdjuntos} from '../marketplace-image-response-proof.mjs';
 import {prepareMarketplaceDraft,inspectMarketplaceDraft,publishMarketplaceDraft} from '../marketplace-draft.mjs';
 
 const draft={productId:386,title:'Combo QA 4 accesorios',price:130000,description:'Ficha de regresión local, sin publicación.',category:['Electrónica e informática'],condition:'Nuevo',photosSource:'a'.repeat(64)};
@@ -146,4 +148,81 @@ for(const [caso,css,razon] of negativos)test("Intento 25: rechaza "+caso+" con d
   assert.ok(logs.some(x=>x.includes("evidencia_respuesta="+razon)));
   assert.equal(logs.some(x=>/https?:|base64|cdn|qa-[0-3]\.png/i.test(x)),false);
  }finally{console.warn=warn;await browser.close()}
+});
+
+test('Intento 26: IMG pointer-events none, wrapper exacto y recorte cover visual vigente',{timeout:60000},async()=>{
+ const browser=await launch();
+ try{
+  const page=await browser.newPage();const consultas=await ruta(page);
+  await page.setContent(fixture());await page.addStyleTag({content:'#gallery{margin-bottom:4px}.row{overflow:hidden;border-radius:9px}.tile{pointer-events:none;object-fit:cover;clip-path:inset(0 round 9px)}'});
+  const capturar=page.screenshot.bind(page);let capturas=0;page.screenshot=opts=>{capturas++;return capturar(opts)};
+  const prep=await prepareMarketplaceDraft(page,draft,files,params);
+  assert.equal(prep.ready,true,JSON.stringify(prep));assert.ok(capturas>=4);
+  assert.equal((await inspectMarketplaceDraft(page,draft,4,params)).state,'ready');assert.ok(capturas>=8);
+  const ledger={get:()=>null,set:()=>{throw Error('QA no publica')}};
+  assert.equal((await publishMarketplaceDraft(page,{...draft,city:'Cali',aprobacion:'qa-wrapper-26'},{...params,ledger})).step,'registro_no_disponible');
+  await page.locator('#gallery').evaluate(e=>e.prepend(e.lastElementChild));
+  assert.equal((await inspectMarketplaceDraft(page,draft,4,params)).state,'blocked');
+  await page.locator('#gallery').evaluate(e=>e.append(e.firstElementChild));
+  assert.equal((await inspectMarketplaceDraft(page,draft,4,params)).state,'ready');
+  await page.locator('#gallery img').first().evaluate(e=>e.replaceWith(e.cloneNode(true)));
+  assert.equal((await inspectMarketplaceDraft(page,draft,4,params)).state,'blocked');
+  assert.equal(consultas(),4,'verificador de wrapper y captura no solicita otra imagen');
+  assert.deepEqual(await obs(page),[1,0,0]);
+ }finally{await browser.close()}
+});
+
+for(const caso of ['captura_otra','captura_error','ancestro_externo','hermano','overlay_sin_eventos','otra_imagen','crop_servidor','oculto'])test('Intento 26: no autoriza wrapper '+caso,{timeout:60000},async()=>{
+ const browser=await launch();
+ const logs=[],warn=console.warn;
+ try{
+  const page=await browser.newPage();
+  const consultas=await ruta(page,(n,b)=>caso==='crop_servidor'&&n===0?cuadrada:b);
+  await page.setContent(fixture());
+  await page.addStyleTag({content:'.tile{pointer-events:none;object-fit:cover}'+(caso==='ancestro_externo'?'#gallery,.row{pointer-events:none}.remove{pointer-events:auto}':caso==='oculto'?'.row:first-child{opacity:0.1}':caso==='hermano'||caso==='overlay_sin_eventos'?'.ajeno{position:absolute;inset:25%;z-index:5;background:red}'+(caso==='overlay_sin_eventos'?'.ajeno{pointer-events:none}':''):'' )});
+  if(caso==='hermano'||caso==='overlay_sin_eventos')await page.evaluate(()=>{const o=new MutationObserver(()=>{const row=document.querySelector('#gallery .row');if(!row)return;const div=document.createElement('div');div.className='ajeno';row.append(div);o.disconnect()});o.observe(document.querySelector('#gallery'),{childList:true});});
+  if(caso==='otra_imagen')await page.evaluate(src=>{const o=new MutationObserver(()=>{const el=document.querySelector('#gallery .tile');if(!el)return;const r=el.getBoundingClientRect(),img=new Image(56,56);img.src=src;Object.assign(img.style,{position:'absolute',left:(r.x+scrollX+10)+'px',top:(r.y+scrollY+10)+'px',zIndex:'9999',pointerEvents:'none'});document.body.append(img);o.disconnect()});o.observe(document.querySelector('#gallery'),{childList:true});},'data:image/png;base64,'+pngs[1]);
+  if(caso==='captura_otra'||caso==='captura_error'){
+    const falso=await page.evaluate(()=>{const c=document.createElement('canvas');c.width=c.height=84;c.getContext('2d').fillRect(0,0,84,84);return c.toDataURL('image/png').split(',')[1]});
+    page.screenshot=()=>caso==='captura_otra'?Promise.resolve(Buffer.from(falso,'base64')):Promise.reject(Error('no capturar URL sensible'));
+  }
+  console.warn=(...v)=>logs.push(v.join(' '));
+  const prep=await prepareMarketplaceDraft(page,draft,files,params);
+  assert.equal(prep.ready,false,JSON.stringify(prep));
+  const motivo={captura_otra:'dom_crop_diferente',captura_error:'dom_crop_captura',ancestro_externo:'dom_hit_ancestro_fuera',hermano:'dom_hit_hermano',overlay_sin_eventos:'dom_superpuesto_pintura',otra_imagen:'dom_superpuesto_pintura',crop_servidor:'dom_proporcion_fuente',oculto:'dom_oculto'}[caso];
+  assert.equal(prep.evidenciaRespuesta,motivo,JSON.stringify(prep));
+  assert.deepEqual(await obs(page),[1,0,0]);assert.equal(consultas(),4);
+  assert.ok(logs.some(x=>x.includes('evidencia_respuesta='+motivo)));assert.equal(logs.some(x=>/https?:|base64|cdn|URL sensible|qa-[0-3]\.png/i.test(x)),false);
+ }finally{console.warn=warn;await browser.close()}
+});
+
+test('Intento 26: tracker retiene como máximo ocho cuerpos y los limpia al cerrar',()=>{
+ const page=new EventEmitter(),main={};page.mainFrame=()=>main;
+ const rastreo=iniciarRastreoAdjuntos(page),registros=[];
+ try{
+  for(let i=0;i<9;i++){
+   const url='https://cdn.qa.test/'+i+'.png',request={url:()=>url,resourceType:()=> 'image',frame:()=>main,redirectedFrom:()=>null};
+   page.emit('request',request);page.emit('response',{url:()=>url,request:()=>request});
+   const e=rastreo.obtener(url);registros.push(e);
+   assert.equal(rastreo.guardarCuerpo(e,Buffer.from([1,2,3]),'image/png'),i<8);
+  }
+  assert.equal(registros.filter(e=>e.cuerpoCrop).length,8);
+ }finally{rastreo.cerrar()}
+ assert.equal(registros.filter(e=>e.cuerpoCrop).length,0);
+ });
+
+test('Intento 26: el clic sintético terminal libera el rastreo aunque la SPA no navegue',{timeout:60000},async()=>{
+ const browser=await launch();
+ try{
+  const page=await browser.newPage();await ruta(page);await page.setContent(fixture());
+  await page.addStyleTag({content:'.tile{pointer-events:none;object-fit:cover}'});
+  assert.equal((await prepareMarketplaceDraft(page,draft,files,params)).ready,true);
+  const ledger=new Map(),expected={...draft,city:'Cali',aprobacion:'qa-wrapper-terminal'};
+  const result=await publishMarketplaceDraft(page,expected,{...params,ledger,waitMs:500});
+  assert.equal(result.step,'incierto',JSON.stringify(result));
+  assert.deepEqual(await obs(page),[1,0,1]);
+  assert.equal((await inspectMarketplaceDraft(page,draft,4,params)).state,'blocked');
+  assert.equal((await publishMarketplaceDraft(page,expected,{...params,ledger,waitMs:500})).step,'ya_intentado');
+  assert.deepEqual(await obs(page),[1,0,1]);
+ }finally{await browser.close()}
 });
