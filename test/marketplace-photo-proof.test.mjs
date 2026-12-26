@@ -205,7 +205,7 @@ test('Produccion #22: cinco controles Suprimir foto N de 5, dos contadores y sel
     .replace('<div id=count>Fotos · 0/10</div>','<h3 id=count>Fotos · 0/10 Puedes añadir un máximo de 10 fotos</h3><div role=status id=ann>Se han adjuntado 0 fotos</div>')
     .replace('</section>','</section><input id=video type=file accept="video/*" hidden>')
     .replace("document.getElementById('count').textContent='Fotos · '+ev.target.files.length+'/10';","document.getElementById('count').textContent='Fotos · '+ev.target.files.length+'/10 Puedes añadir un máximo de 10 fotos';document.getElementById('ann').textContent='Se han adjuntado '+ev.target.files.length+' fotos';")
-    .replace("btn.setAttribute('aria-label','Quitar foto');","btn.setAttribute('aria-label','Suprimir foto '+(gallery.children.length+1)+' de '+ev.target.files.length);")
+    .replace("document.createElement('button');btn.setAttribute('aria-label','Quitar foto');","document.createElement('div');btn.setAttribute('role','button');btn.setAttribute('aria-label','Suprimir foto '+(gallery.children.length+1)+' de '+ev.target.files.length);")
     .replace("row.append(img);","row.style.cssText='position:relative;width:64px;height:64px';const tile=document.createElement('div');tile.style.cssText='width:64px;height:64px;background-repeat:no-repeat;background-size:cover';tile.style.backgroundImage='url('+img.src+')';tile.className='tile';row.append(tile);")
     .replace("btn.type='button';row.append(btn);","btn.type='button';btn.textContent='×';btn.style.cssText='position:absolute;right:0;top:0;width:18px;height:18px;padding:0';row.append(btn);");
   await page.setContent(fixture);
@@ -220,9 +220,9 @@ test('Produccion #22: cinco controles Suprimir foto N de 5, dos contadores y sel
   assert.equal((await inspectMarketplaceDraft(page,draft,5,params)).state,'blocked');
   await page.locator('#gallery').evaluate(el=>el.append(el.firstElementChild));
   assert.equal((await inspectMarketplaceDraft(page,draft,5,params)).state,'ready');
-  await page.locator('#gallery button').first().evaluate(el=>el.setAttribute('aria-label','Suprimir foto 2 de 5'));
+  await page.locator('#gallery [role=button]').first().evaluate(el=>el.setAttribute('aria-label','Suprimir foto 2 de 5'));
   assert.equal((await inspectMarketplaceDraft(page,draft,5,params)).state,'blocked');
-  await page.locator('#gallery button').first().evaluate(el=>el.setAttribute('aria-label','Suprimir foto 1 de 5'));
+  await page.locator('#gallery [role=button]').first().evaluate(el=>el.setAttribute('aria-label','Suprimir foto 1 de 5'));
   assert.equal((await inspectMarketplaceDraft(page,draft,5,params)).state,'ready');
   await page.locator('#ann').evaluate(el=>el.textContent='Se han adjuntado 4 fotos');
   assert.equal((await inspectMarketplaceDraft(page,draft,5,params)).state,'blocked');
