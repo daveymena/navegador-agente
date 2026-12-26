@@ -67,6 +67,7 @@ for(const tipo of ["sustitucion","recorte","url_repetida","ambigua","cache"])tes
    const prep=await prepareMarketplaceDraft(page,draft,files,params);
    assert.equal(prep.ready,false,JSON.stringify(prep));
    if(tipo==="ambigua"){assert.ok(consultas()>4,"el documento pidió dos veces la misma URL");assert.equal(prep.evidenciaRespuesta,"solicitudes_ambiguas");}
+   if(tipo==="recorte")assert.equal(prep.evidenciaRespuesta,"dom_proporcion_fuente");
    if(tipo==="cache"){assert.equal(consultas(),4,"primera imagen se reutilizó sin solicitud nueva");assert.equal(prep.evidenciaRespuesta,"sin_respuesta_observada");}
    assert.deepEqual(await obs(page),[1,0,0]);
  }finally{await browser.close()}
@@ -94,5 +95,55 @@ for(const caso of ["body","limite"])test("Respuesta remota no verificable: "+cas
   assert.deepEqual(await obs(page),[1,0,0]);
   assert.ok(logs.some(x=>x.includes("origen_adjunto=img_remoto")));
   assert.equal(logs.some(x=>/https?:|base64|cdn|URL que no debe salir|qa-[0-3]\.png/i.test(x)),false);
+ }finally{console.warn=warn;await browser.close()}
+});
+
+
+test('Intento 25: decoración neutral no cambia el IMG remoto semántico ni respuesta completa',{timeout:60000},async()=>{
+ const browser=await launch();
+ try{
+  const page=await browser.newPage();const consultas=await ruta(page);await page.setContent(fixture());
+  // Esquinas redondeadas, wrapper recortado, posicionamiento responsive y
+  // pseudo transparente de borde; no otro contenido encima de los píxeles.
+  await page.addStyleTag({content:'#gallery{margin-bottom:4px}.row{overflow:hidden;border-radius:9px;transform:translate(1px,1px)} .row:before{content:"";position:absolute;inset:0;border:1px solid transparent;pointer-events:none}.tile{border-radius:9px;clip-path:inset(0 round 9px)}'});
+  const prep=await prepareMarketplaceDraft(page,draft,files,params);
+
+  assert.equal(prep.ready,true,JSON.stringify(prep));
+  assert.equal((await inspectMarketplaceDraft(page,draft,4,params)).state,'ready');
+  await page.locator('#gallery img').first().evaluate(e=>e.replaceWith(e.cloneNode(true)));
+  assert.equal((await inspectMarketplaceDraft(page,draft,4,params)).state,'blocked');
+  assert.equal(consultas(),4);
+  assert.deepEqual(await obs(page),[1,0,0]);
+ }finally{await browser.close()}
+});
+
+const negativos=[
+ ['oculto','.row:first-child{opacity:.1}', 'dom_oculto'],
+ ['enmascarado','.row:first-child{mask-image:linear-gradient(transparent, transparent)}','dom_oculto'],
+ ['recorte_css_grande','.row:first-child .tile{clip-path:inset(20% 0 0 0)}','dom_recorte_css'],
+ ['superposicion_css','.row:first-child:before{content:"";position:absolute;inset:0;background:red;z-index:3;pointer-events:none}','dom_pseudo_superpuesto'],
+ ['control_oculto','.row:first-child .remove{pointer-events:none}','dom_control_oculto'],
+ ['rotacion','.row:first-child{transform:rotate(5deg)}','dom_transformacion'],
+ ['superposicion_imagen_sin_eventos','', 'dom_superpuesto_pintura'],
+];
+for(const [caso,css,razon] of negativos)test("Intento 25: rechaza "+caso+" con diagnóstico específico",{timeout:60000},async()=>{
+ const browser=await launch(),logs=[],warn=console.warn;
+ try{
+  const page=await browser.newPage();const consultas=await ruta(page);
+  await page.setContent(fixture());
+  if(css)await page.addStyleTag({content:css});
+  if(caso==='superposicion_imagen_sin_eventos'){
+    // Canvas opaco alojado fuera de fila: no confundirlo con otra foto
+    // adjunta; pointer-events:none no debe engañar al hit-test.
+    await page.evaluate(()=>{const cv=document.createElement('canvas');cv.width=cv.height=84;Object.assign(cv.style,{position:'absolute',left:'0px',top:'0px',width:'84px',height:'84px',zIndex:'9999',pointerEvents:'none'});cv.getContext('2d').fillRect(0,0,84,84);const obs=new MutationObserver(()=>{const img=document.querySelector('#gallery img');if(!img)return;const r=img.getBoundingClientRect();cv.style.left=(r.left+scrollX)+'px';cv.style.top=(r.top+scrollY)+'px';document.body.append(cv);obs.disconnect()});obs.observe(document.querySelector('#gallery'),{childList:true});});
+  }
+  console.warn=(...v)=>logs.push(v.join(' '));
+  const prep=await prepareMarketplaceDraft(page,draft,files,params);
+  assert.equal(prep.ready,false,JSON.stringify(prep));
+  assert.equal(prep.evidenciaRespuesta,razon,JSON.stringify(prep));
+  assert.deepEqual(await obs(page),[1,0,0]);
+  assert.equal(consultas(),4);
+  assert.ok(logs.some(x=>x.includes("evidencia_respuesta="+razon)));
+  assert.equal(logs.some(x=>/https?:|base64|cdn|qa-[0-3]\.png/i.test(x)),false);
  }finally{console.warn=warn;await browser.close()}
 });
