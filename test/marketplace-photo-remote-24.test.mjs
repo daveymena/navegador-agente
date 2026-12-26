@@ -393,3 +393,57 @@ test('Estructura final 391: ancestro X sin cuerpo observado no degrada a captura
   assert.ok(logs.every(x=>!/https?:|base64|cdn|qa secreto fuente interna/.test(x)));assert.equal(consultas(),2);assert.deepEqual(await obs(page),[1,0,0]);
  }finally{console.warn=warn;await browser.close()}
 });
+
+// Regression from real #391: second image body matches exactly while its
+// thumbnail is dark. Leave the thumbnail hover or refresh the explicit
+// preview selectors without touching upload, X, Siguiente or Publicar.
+for(const modo of ['hover','carrusel','normal','oculto_permanente','ambiguo','sustitucion','uno','tres','flechas2','flechas4','flechas_falsa','flechas_fuera'])test('Estabiliza presentación '+modo+' sin cambiar galería ni enviar',{timeout:60000},async()=>{
+ const browser=await launch();try{
+  const page=await browser.newPage();
+  const consultas=await ruta(page,(n,b)=>modo==='sustitucion'&&n===1?files[0].buffer:b);
+  const count=modo==='uno'?1:modo==='tres'?3:modo==='flechas4'?4:2;
+  const content=fixture().replace('<img id=preview width=96 height=64>','<img id=preview width=96 height=64><div id=preview-controls></div>');
+  await page.setContent(content);await colocarWrapperX(page);
+  await page.evaluate(({modo,count})=>{
+    window.vistas=[];window.clicsX=0;window.actual=1;
+    const div=document.querySelector('#preview-controls');
+    const seleccionar=i=>{window.vistas.push(i);window.qaFirst??=document.querySelector('#preview').src;window.actual=i;
+      if(modo!=='flechas_falsa')document.querySelector('#preview').src=i===1?window.qaFirst:document.querySelectorAll('#gallery .tile')[i-1].src;
+      if((['carrusel','tres','sustitucion','flechas2','flechas4','flechas_falsa','flechas_fuera'].includes(modo))&&i===count)document.querySelector('#gallery').classList.remove('atenuada');
+    };
+    if(modo.startsWith('flechas')){
+      for(const [nombre,delta] of [['Anterior',-1],['Siguiente',1]]){
+        const b=document.createElement('button');b.type='button';b.setAttribute('aria-label',nombre);b.textContent=nombre;
+        b.onclick=()=>seleccionar(window.actual+delta);(modo==='flechas_fuera'?document.body:div).append(b);
+      }
+    }else for(let i=1;i<=count;i++){
+      const b=document.createElement('button');b.setAttribute('aria-label','Ver foto '+i+' de '+count);b.textContent='Ver '+i;b.type='button';
+      b.onclick=()=>seleccionar(i);div.append(b);
+      if(modo==='ambiguo'&&i===2)div.append(b.cloneNode(true));
+    }
+    document.querySelector('#gallery').addEventListener('click',e=>{if(e.target.closest('.remove'))window.clicsX++});
+    if(['carrusel','oculto_permanente','ambiguo','sustitucion','tres','flechas2','flechas4','flechas_falsa','flechas_fuera'].includes(modo))document.querySelector('#gallery').classList.add('atenuada');
+  },{modo,count});
+  if(modo==='hover')await page.addStyleTag({content:'#gallery .row:nth-child(2):hover .tile{opacity:.24;transition:opacity .15s}'});
+  else if(!['normal','uno'].includes(modo))await page.addStyleTag({content:'#gallery.atenuada .row:last-child .tile{opacity:.24}'});
+  // Force a real initial pointer hover when the actual file chooser resolves.
+  if(modo==='hover'){
+    const evt=page.waitForEvent.bind(page);page.waitForEvent=async(name,o)=>{
+      const fc=await evt(name,o);if(name==='filechooser'){
+        const set=fc.setFiles.bind(fc);fc.setFiles=async(...args)=>{await set(...args);
+          const r=await page.locator('#gallery .row:nth-child(2) .tile').boundingBox();await page.mouse.move(r.x+r.width/2,r.y+r.height/2);
+        };
+      }return fc;
+    };
+  }
+  const prep=await prepareMarketplaceDraft(page,draft,files.slice(0,count),params);
+  assert.equal(prep.ready,['hover','carrusel','normal','uno','tres','flechas2','flechas4'].includes(modo),JSON.stringify(prep));
+  const state=await page.evaluate(()=>({vistas:window.vistas,x:window.clicsX}));
+  if(['carrusel','tres','oculto_permanente'].includes(modo))assert.deepEqual(state.vistas,[...Array.from({length:count-1},(_,j)=>j+2),1]);
+  else if(['flechas2','flechas4'].includes(modo))assert.deepEqual(state.vistas,[...Array.from({length:count-1},(_,j)=>j+2),...Array.from({length:count-1},(_,j)=>count-1-j)]);else if(modo==='flechas_falsa')assert.deepEqual(state.vistas,[2]);else assert.deepEqual(state.vistas,[]);
+  assert.equal(state.x,0);assert.deepEqual(await obs(page),[1,0,0]);
+  // Preview used the same page-loaded URLs; no verifier refetches bodies.
+  assert.ok(consultas()>=count&&consultas()<=count*2+1);
+  if(prep.ready){assert.equal((await inspectMarketplaceDraft(page,draft,count,params)).state,'ready');await page.locator('#gallery img').first().evaluate(e=>e.replaceWith(e.cloneNode(true)));assert.equal((await inspectMarketplaceDraft(page,draft,count,params)).state,'blocked');}
+ }finally{await browser.close()}
+});
