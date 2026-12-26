@@ -150,7 +150,7 @@ export async function muestraAdjuntoRemotoCompleto(page,adjunto,esperada,rastreo
     // Geometry only establishes the same attached IMG is substantially
     // visible; benign rounded/clipped corners can be outside its hit area.
     const puntos=[.06,.17,.28,.39,.5,.61,.72,.83,.94];
-    let visibles=0,adornos=0,ancestros=0,hermanos=0;
+    let visibles=0,adornos=0,ancestros=0,hermanos=0,controles=0;
     // La fila semántica es el ancestro común mínimo IMG/X dentro del
     // máximo de cinco niveles ya usado para reconocer el adjunto.
     let fila=el.parentElement,prof=0;
@@ -166,10 +166,24 @@ export async function muestraAdjuntoRemotoCompleto(page,adjunto,esperada,rastreo
     // IMG, como hermana dentro de su fila. Un hit no demuestra pintura.
     // Admitir sólo una cadena cercana, vacía y estrictamente no pintada;
     // nunca otra imagen, icono, texto, botón pintado, filtro o máscara.
+    // #391: las dos fotos tenían seis hits de DIV sin rol, exactamente
+    // en una capa hermana vinculada al control X. Solo ese ancestro del X
+    // (no el IMG) puede delegar el puntero; toda su intersección queda en
+    // la esquina superior derecha. No se enmascara el wrapper al comparar.
+    const capaControl=a=>{
+      if(!fila||!fila.contains(a)||!a.matches('div:not([role])')||a.contains(el)||a===control||!a.contains(control))return false;
+      const q=a.getBoundingClientRect(),left=Math.max(q.left,r.left),right=Math.min(q.right,r.right),top=Math.max(q.top,r.top),bottom=Math.min(q.bottom,r.bottom);
+      if(right<=left||bottom<=top||(right-left)*(bottom-top)>r.width*r.height*.20||left<r.left+r.width*.55||bottom>r.top+r.height*.40)return false;
+      const hijos=[...a.querySelectorAll('*')];
+      // Sólo la cadena al X y su icono/contenido, nunca otro control o
+      // nodo/media en el área adicional. El X ya fue verificado arriba.
+      return hijos.length<=64&&hijos.every(n=>n===control||(n.contains(control)&&n.matches('div:not([role])'))||(control.contains(n)&&!n.matches('img,canvas,video,iframe,object,embed,button,a,input,select,textarea,[role=button],[role=link]')));
+    };
     const neutra=a=>{
       if(!(a instanceof HTMLElement)||!a.matches('div,span,button,a,label'))return 'tipo';
       if(a.matches('[role="img"]'))return 'rol';
-      if(a.contains(el)||el.contains(a)||a.contains(control)||control.contains(a))return 'vinculo_control';
+      if(a.contains(el)||el.contains(a)||control.contains(a))return 'vinculo_control';
+      if(a.contains(control)&&!capaControl(a))return 'vinculo_control';
       const st=getComputedStyle(a);
       const contorno=sty=>parseFloat(sty.outlineWidth)>0&&sty.outlineStyle!=='none'&&!transparente(sty.outlineColor);
       const pinta=sty=>{
@@ -211,7 +225,7 @@ export async function muestraAdjuntoRemotoCompleto(page,adjunto,esperada,rastreo
       if(c.pointerEvents==='none'&&areaHit&&top===areaHit&&top!==el){visibles++;ancestros++;continue;}
       if(top&&(top===control||control.contains(top))){adornos++;continue;}
       const diagnosticoHermana=hermanaNeutra(top);
-      if(!diagnosticoHermana){visibles++;hermanos++;continue;}
+      if(!diagnosticoHermana){visibles++;hermanos++;if(top.contains(control))controles++;continue;}
       // Missing hits ONLY at opposite corner quadrants and on an ancestor;
       // an image/foreign overlay or any central/edge-middle hole is a fail.
       const esquina=(fx<.18||fx>.82)&&(fy<.18||fy>.82);
@@ -238,8 +252,8 @@ export async function muestraAdjuntoRemotoCompleto(page,adjunto,esperada,rastreo
     }
     const captura={x:r.x+scrollX,y:r.y+scrollY,width:r.width,height:r.height};
     const controlRelativo=area?{left:(b.left-r.left)/r.width,right:(b.right-r.left)/r.width,top:(b.top-r.top)/r.height,bottom:(b.bottom-r.top)/r.height}:null;
-    return {w:el.naturalWidth,h:el.naturalHeight,layout:JSON.stringify([r.width,r.height,c.objectFit,c.objectPosition,c.borderRadius,visibles,adornos,ancestros,hermanos]),
-      ancestros,hermanos,fit:c.objectFit,redondeado,captura,controlRelativo};
+    return {w:el.naturalWidth,h:el.naturalHeight,layout:JSON.stringify([r.width,r.height,c.objectFit,c.objectPosition,c.borderRadius,visibles,adornos,ancestros,hermanos,controles]),
+      ancestros,hermanos,controles,fit:c.objectFit,redondeado,captura,controlRelativo};
   },{adjunto,selector,ratio:esperada.ratio});
   try{
     registro.diagnostico='vinculo_no_verificado';
@@ -296,6 +310,6 @@ export async function muestraAdjuntoRemotoCompleto(page,adjunto,esperada,rastreo
     const despues=await inspeccionar(),m=registro.muestra;
     if(despues?.reason){registro.diagnostico=despues.reason;return null;}
     if(!despues||JSON.stringify(antes)!==JSON.stringify(despues)||m.w!==despues.w||m.h!==despues.h||!await vinculo())return null;
-    registro.diagnostico=antes.hermanos?'respuesta_verificada_capa_neutra':antes.ancestros?'respuesta_verificada_ancestro':'respuesta_verificada';return {...m,src:adjunto.src,layout:despues.layout};
+    registro.diagnostico=antes.controles?'respuesta_verificada_capa_control':antes.hermanos?'respuesta_verificada_capa_neutra':antes.ancestros?'respuesta_verificada_ancestro':'respuesta_verificada';return {...m,src:adjunto.src,layout:despues.layout};
   }catch{return null;}
 }
