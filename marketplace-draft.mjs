@@ -501,6 +501,34 @@ export function coincideMuestraMarketplace(a,b){
   return total/3072<=7&&bloques.every(d=>d/48<=18);
 }
 
+// No se consulta ninguna URL remota: blob/data identifica el contenido
+// local de un adjunto ya asociado a la región semántica y muestreado.
+async function bytesExactosAdjuntoLocal(page,source,original){
+  const src=source.startsWith('url("')&&source.endsWith('")')?source.slice(5,-2):source;
+  if(!/^blob:/i.test(src)&&!/^data:image\/(?:png|jpeg|webp|gif|avif);base64,/i.test(src))return false;
+  try {
+    return await page.evaluate(async({src,aprobado,max})=>{
+      if(src.startsWith('blob:')&&new URL(src).origin!==location.origin)return false;
+      if(!src.startsWith('blob:')&&!/^data:image\/(?:png|jpeg|webp|gif|avif);base64,/i.test(src))return false;
+      if(src.startsWith('data:')&&src.length>max*1.4+100)return false;
+      const signal=AbortSignal.timeout(1500);
+      const response=await fetch(src,{credentials:'omit',signal});
+      if(!response.ok||!response.body)return false;
+      const reader=response.body.getReader(),expected=atob(aprobado);
+      let at=0;
+      try {
+        while(true){
+          const {done,value}=await reader.read();
+          if(done)return at===expected.length;
+          if(at+value.length>expected.length||at+value.length>max)return false;
+          for(let i=0;i<value.length;i++)if(value[i]!==expected.charCodeAt(at+i))return false;
+          at+=value.length;
+        }
+      } finally {await reader.cancel().catch(()=>{});}
+    },{src,aprobado:original.toString('base64'),max:12*1024*1024});
+  }catch{return false;}
+}
+
 async function fotoVisualDocumento(page,expected,anteriores,visuales,rastreo){
   if(!anteriores?.epoch||!Array.isArray(visuales)||visuales.length!==expected)return {reason:'sin_evidencia'};
   const epoch=await page.evaluate(()=>performance.timeOrigin);
@@ -538,11 +566,26 @@ async function fotoVisualDocumento(page,expected,anteriores,visuales,rastreo){
       const tipo=/^blob:/i.test(uri)?'blob':/^data:image\//i.test(uri)?'data':/^https?:/i.test(uri)?'remoto':'otro';
       return {reason:'pixeles_no_verificables',origenAdjunto:(css?'css_':'img_')+tipo,...(!css&&tipo==='remoto'&&rastreo?{evidenciaRespuesta:rastreo.diagnostico(fuentes[i])}:{})};
     }
-    if(!coincideMuestraMarketplace(visuales[i],sample)){
-      return {reason:visuales.some((v,j)=>j!==i&&coincideMuestraMarketplace(v,sample))?'galeria_cambio':'galeria'};
+    const visualCorrecta=coincideMuestraMarketplace(visuales[i],sample);
+    const coincideOtra=visuales.some((v,j)=>j!==i&&coincideMuestraMarketplace(v,sample));
+    const referenciaAmbigua=visuales.some((v,j)=>j!==i&&coincideMuestraMarketplace(v,visuales[i]));
+    let pruebaExacta;
+    if(!visualCorrecta||coincideOtra||referenciaAmbigua){
+      // El raster reducido puede ser ambiguo o variar según el decodificador.
+      // No degradamos la identidad: solo el cuerpo exacto de ESTA fila
+      // permite distinguir variantes, y jamás la imagen de vista previa.
+      const original=visuales[i].archivo?.buffer;
+      const motivo=visualCorrecta?'sin_evidencia':coincideOtra?'galeria_cambio':'galeria';
+      if(!Buffer.isBuffer(original)||!original.length||original.length>12*1024*1024)return {reason:motivo};
+      const sha=createHash('sha256').update(original).digest('hex');
+      if(visuales.some((v,j)=>j!==i&&(!Buffer.isBuffer(v.archivo?.buffer)||createHash('sha256').update(v.archivo.buffer).digest('hex')===sha)))return {reason:motivo};
+      const exacta=remoto
+        ? sample.pruebaRespuesta===sha&&sample.shaOriginal===sha
+        : await bytesExactosAdjuntoLocal(page,fuentes[i],original);
+      if(!exacta)return {reason:motivo};
+      pruebaExacta=sha;
     }
-    if(visuales.some((v,j)=>j!==i&&coincideMuestraMarketplace(v,sample)))return {reason:'sin_evidencia'};
-    chosen.push({index:i,src:sample.src,...(sample.layout?{layout:sample.layout}:{}),...(sample.pruebaRespuesta?{pruebaRespuesta:sample.pruebaRespuesta}:{})});
+    chosen.push({index:i,src:sample.src,...(pruebaExacta?{pruebaExacta}:{}),...(sample.layout?{layout:sample.layout}:{}),...(sample.pruebaRespuesta?{pruebaRespuesta:sample.pruebaRespuesta}:{})});
   }
   const alFinal=await fotosVisibles(page);
   const final=(alFinal.rows??alFinal.region)?.filter(src=>!anteriores.urls.includes(src));
