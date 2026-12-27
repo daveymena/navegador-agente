@@ -153,15 +153,16 @@ export async function muestraAdjuntoRemotoCompleto(page,adjunto,esperada,rastreo
         try{
           if(!a.width||!a.height||!b.width||!b.height||a.width*a.height>25_000_000||b.width*b.height>25_000_000)return null;
           const pixels=(img,lado)=>{const c=document.createElement('canvas');c.width=c.height=lado;const ctx=c.getContext('2d',{willReadFrequently:true});if(!ctx)return null;ctx.fillStyle='#fff';ctx.fillRect(0,0,lado,lado);ctx.drawImage(img,0,0,lado,lado);return ctx.getImageData(0,0,lado,lado).data;};
-          let coincide=shaIgual;
+          let coincide=shaIgual,metricasDensas=null;
           if(!coincide&&Math.abs(Math.log(a.width/a.height/(b.width/b.height)))<=.015){
             const aa=pixels(a,96),bb=pixels(b,96);if(!aa||!bb)return null;
             let sum=0;const bloques=new Array(64).fill(0);
             for(let i=0;i<aa.length;i+=4){const j=i/4,x=j%96,y=Math.floor(j/96);const delta=(Math.abs(aa[i]-bb[i])+Math.abs(aa[i+1]-bb[i+1])+Math.abs(aa[i+2]-bb[i+2]))/3;sum+=delta;bloques[Math.floor(y/12)*8+Math.floor(x/12)]+=delta;}
-            coincide=sum/9216<=7&&bloques.every(v=>v/144<=18);
+            metricasDensas={mae:sum/9216,maxBloque:Math.max(...bloques)/144};
+            coincide=metricasDensas.mae<=7&&metricasDensas.maxBloque<=18;
           }
           const m=pixels(a,32);if(!m)return null;const rgb=[];for(let i=0;i<m.length;i+=4)rgb.push(m[i],m[i+1],m[i+2]);
-          return {w:a.width,h:a.height,ratio:a.width/a.height,rgb,coincide};
+          return {w:a.width,h:a.height,ratio:a.width/a.height,rgb,coincide,metricasDensas};
         }finally{a.close();b.close();}
       },{base64:body.toString('base64'),mime,original:original.buffer.toString('base64'),tipo:original.mimeType,shaIgual:shaBody===shaOriginal}));
       if(!muestra||muestra.w!==antes.w||muestra.h!==antes.h||!await vinculo())return null;

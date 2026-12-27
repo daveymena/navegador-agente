@@ -7,14 +7,14 @@ const draft = { productId: 429, title: "Peluche de prueba", price: 89000, descri
   condition: "Nuevo", category: ["Juguetes y juegos"], photosSource: "1".repeat(64) };
 const owner=22, accepts=url=>url === "about:blank";
 const params={accepts,owner};
-const svg = (color) => '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="' + color + '"/></svg>';
-const fotos = ["red", "blue"].map((c,i)=>({name:"foto-"+(i+1)+".svg",mimeType:"image/svg+xml",buffer:Buffer.from(svg(c)),hash:"h"+i}));
-const _html = `<div id=attached>Se han adjuntado 0 fotos</div>
+const pngs={"red":"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAlklEQVRoge2SwQkAMBCD3H9pO0QfchBwACNBOA25gRtAXtFdiLuQG7gB5BXdhbgLuYEbQF7RXYi7kBu4AeQV3YW4C7mBG0Be0V2Iu5AbuAHkFd2FuAu5gRtAXtFdiLuQG7gB5BXdhbgLuYEbQF7RXYi7kBu4AeQV3YW4C7mBG0Be0V2Iu5AbuAHkFd2FuAu5gRtAXvGHB6nc8OJ57m0sAAAAAElFTkSuQmCC","green":"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAlklEQVRoge2SwQkAMBCDHN3RO0QfchBwACMBuQ25gRtAXtFdiLuQG7gB5BXdhbgLuYEbQF7RXYi7kBu4AeQV3YW4C7mBG0Be0V2Iu5AbuAHkFd2FuAu5gRtAXtFdiLuQG7gB5BXdhbgLuYEbQF7RXYi7kBu4AeQV3YW4C7mBG0Be0V2Iu5AbuAHkFd2FuAu5gRtAXvGDB3/lAHm3EUhOAAAAAElFTkSuQmCC","blue":"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAlklEQVRoge2SwQkAMBCD3H9pu0M/chBwACMBPA65gRtAXtFdiLuQG7gB5BXdhbgLuYEbQF7RXYi7kBu4AeQV3YW4C7mBG0Be0V2Iu5AbuAHkFd2FuAu5gRtAXtFdiLuQG7gB5BXdhbgLuYEbQF7RXYi7kBu4AeQV3YW4C7mBG0Be0V2Iu5AbuAHkFd2FuAu5gRtAXvGfB8f88OLUsm3FAAAAAElFTkSuQmCC"};
+const fotos=["red","blue"].map((c,i)=>({name:"foto-"+(i+1)+".png",mimeType:"image/png",buffer:Buffer.from(pngs[c],"base64"),hash:"h"+i}));
+const _html = `<section><div id=attached>Se han adjuntado 0 fotos</div><input type=file id=images multiple><div id=galeria></div></section>
 <label>Título<input id=t></label><label>Precio<input id=p></label>
 <label>Categoría<select id=c><option>Selecciona la categoría</option><option>Juguetes y juegos</option><option>Varios</option></select></label>
 <label>Estado<select id=s><option>Selecciona el estado</option><option>Nuevo</option><option>Usado</option></select></label>
 <label>Descripción<textarea id=d></textarea></label>
-<input type=file id=images multiple><div id=galeria></div><button id=pub>Publicar</button>
+<button id=pub>Publicar</button>
 <script>
 window.loads=0; window.submits=0; window.inputs=0;
 document.getElementById("pub").onclick=()=>window.submits++;
@@ -55,7 +55,7 @@ test("preparar, retomar solo por lectura, cambiar controles detectados; cero ree
     assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,"blocked");
     await page.locator("#s").selectOption("Nuevo");
 
-    await page.locator("#galeria img").first().evaluate((img, data)=>{img.src="data:image/svg+xml,"+encodeURIComponent(data);},svg("green"));
+    await page.locator("#galeria img").first().evaluate((img, data)=>{img.src="data:image/png;base64,"+data;},pngs.green);
     await page.locator("#galeria img").first().evaluate(el=>el.decode());
     assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,"blocked");
     const ledger={get:()=>null,set:()=>assert.fail("no debe preparar un envío")};

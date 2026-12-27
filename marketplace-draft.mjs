@@ -1,3 +1,4 @@
+import {identificarAdjuntoV3, ejecutarEtapasMarketplace, ejecutarTransicionMarketplace} from './marketplace-flow-v3.mjs';
 import {iniciarRastreoAdjuntos,muestraAdjuntoRemotoCompleto,diagnosticarAdjuntoRemotoDetenido} from "./marketplace-image-response-proof.mjs";
 import {ciudadClaveColombia,ciudadOpcionExacta} from "./marketplace-city-key.mjs";
 import { createHash, randomUUID } from 'node:crypto';
@@ -478,7 +479,7 @@ async function muestrasMarketplace(page, files) {
         ctx.fillStyle='#fff';ctx.fillRect(0,0,32,32);ctx.drawImage(image,0,0,32,32);
         const rgba=ctx.getImageData(0,0,32,32).data,rgb=[];
         for(let i=0;i<rgba.length;i+=4)rgb.push(rgba[i],rgba[i+1],rgba[i+2]);
-        result.push({ratio:image.width/image.height,rgb});
+        result.push({w:image.width,h:image.height,ratio:image.width/image.height,rgb});
       }finally{image.close();}
     }
     return result;
@@ -566,26 +567,17 @@ async function fotoVisualDocumento(page,expected,anteriores,visuales,rastreo){
       const tipo=/^blob:/i.test(uri)?'blob':/^data:image\//i.test(uri)?'data':/^https?:/i.test(uri)?'remoto':'otro';
       return {reason:'pixeles_no_verificables',origenAdjunto:(css?'css_':'img_')+tipo,...(!css&&tipo==='remoto'&&rastreo?{evidenciaRespuesta:rastreo.diagnostico(fuentes[i])}:{})};
     }
-    const visualCorrecta=coincideMuestraMarketplace(visuales[i],sample);
-    const coincideOtra=visuales.some((v,j)=>j!==i&&coincideMuestraMarketplace(v,sample));
-    const referenciaAmbigua=visuales.some((v,j)=>j!==i&&coincideMuestraMarketplace(v,visuales[i]));
-    let pruebaExacta;
-    if(!visualCorrecta||coincideOtra||referenciaAmbigua){
-      // El raster reducido puede ser ambiguo o variar según el decodificador.
-      // No degradamos la identidad: solo el cuerpo exacto de ESTA fila
-      // permite distinguir variantes, y jamás la imagen de vista previa.
-      const original=visuales[i].archivo?.buffer;
-      const motivo=visualCorrecta?'sin_evidencia':coincideOtra?'galeria_cambio':'galeria';
-      if(!Buffer.isBuffer(original)||!original.length||original.length>12*1024*1024)return {reason:motivo};
-      const sha=createHash('sha256').update(original).digest('hex');
-      if(visuales.some((v,j)=>j!==i&&(!Buffer.isBuffer(v.archivo?.buffer)||createHash('sha256').update(v.archivo.buffer).digest('hex')===sha)))return {reason:motivo};
-      const exacta=remoto
-        ? sample.pruebaRespuesta===sha&&sample.shaOriginal===sha
-        : await bytesExactosAdjuntoLocal(page,fuentes[i],original);
-      if(!exacta)return {reason:motivo};
-      pruebaExacta=sha;
-    }
-    chosen.push({index:i,src:sample.src,...(pruebaExacta?{pruebaExacta}:{}),...(sample.layout?{layout:sample.layout}:{}),...(sample.pruebaRespuesta?{pruebaRespuesta:sample.pruebaRespuesta}:{})});
+    const prueba=await identificarAdjuntoV3({
+      referencias:visuales,indice:i,muestra:sample,remoto,
+      comparar:coincideMuestraMarketplace,
+      identidadLocal:original=>bytesExactosAdjuntoLocal(page,fuentes[i],original)
+    });
+    if(!prueba.ok)return {reason:prueba.reason};
+    chosen.push({index:i,src:sample.src,metodo:prueba.metodo,
+      ...(prueba.sha?{pruebaOriginal:prueba.sha}:{}),
+      ...(prueba.w?{w:prueba.w,h:prueba.h}:{}),
+      ...(sample.layout?{layout:sample.layout}:{}),
+      ...(sample.pruebaRespuesta?{pruebaRespuesta:sample.pruebaRespuesta}:{})});
   }
   const alFinal=await fotosVisibles(page);
   const final=(alFinal.rows??alFinal.region)?.filter(src=>!anteriores.urls.includes(src));
@@ -1052,11 +1044,11 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
         return writeField(page, L.description, draft.description);
       }],
     ];
-    for (const [key, operation] of operations) {
-      step = key;
-      await etapaMonitor(key);
-      if (!routeStillValid()) return failure(step, 'La página cambió o se pausó el control.');
-      if (!await operation()) {
+    const recorrido=await ejecutarEtapasMarketplace({etapas:operations,alive:routeStillValid,monitor:etapaMonitor,onStage:fase=>{step=fase;}});
+    if(!recorrido.ok){
+      const key=recorrido.fase;
+      if(recorrido.motivo==='control')return failure(key,'La página cambió o se pausó el control.');
+      if(recorrido.motivo==='operacion')return failure(key,'El formulario cambió o venció la espera. No se hizo ningún envío.');
         const f = failure(step, 'No pude verificar un único valor. Conservé la ficha para revisar.');
         if (key === 'estado') f.reason = conditionInfo.issue === 'option'
           ? 'No encontré una única opción exacta para el estado solicitado en su menú. No cambié el estado ni envié fotos.'
@@ -1066,7 +1058,6 @@ export async function prepareMarketplaceDraft(page, draft, files, { accepts = is
           f.opciones = catInfo.available;
         }
         return f;
-      }
     }
     step = 'fotos';
     await etapaMonitor(step);
@@ -1713,42 +1704,43 @@ export async function publishMarketplaceDraft(page, expected, { accepts = isMark
   let baseline = '';
   let intentoAt = '', toastFresco = false, baselinePropio=null;
   const tokenToast = '__ventasproToaster_' + randomUUID().replace(/-/g,'');
-  for (let paso = 0; paso < 4 && !clickedPublish; paso++) {
-    if (!sigue()) return out('siguiente', 'Se pausó el control antes de publicar. No pulsé Publicar.');
-    const pub = await actionButton(page, /^(publicar|publish)$/i);
-    if (pub.count === 1) {
-      if (!pub.enabled) return out('publicar', 'El botón Publicar está deshabilitado: Facebook pide completar algo. No lo pulsé.', { botones: await buttonNames(page) });
-      // Cuando Siguiente oculta el campo, la vista previa aún tiene que confirmar la ciudad.
-      if (!await verifiedMarketplaceCity(page, expectedCity, paso > 0).catch(() => false) || !sigue()) return failCity();
+  const transicion=await ejecutarTransicionMarketplace({
+    alive:sigue,
+    observarPublicar:()=>actionButton(page,/^(publicar|publish)$/i),
+    observarSiguiente:()=>actionButton(page,/^(siguiente|next)$/i),
+    verificarCiudad:paso=>verifiedMarketplaceCity(page,expectedCity,paso>0).catch(()=>false),
+    fallo:(fase,motivo)=>fase==='ubicacion'?failCity():out(fase.replace(/_(?:botones|desactivado)$/,''),motivo,
+      /_(?:botones|desactivado)$/.test(fase)?{consultarBotones:true}:{}),
+    alSiguiente:async next=>{
+      await etapaMonitor(null);
+      await next.loc.click({timeout:4000});
+      await new Promise(r=>setTimeout(r,1500));
+    },
+    alPublicar:async(pub,paso)=>{
       await etapaMonitor('publicar');
       await etapaMonitor(null);
       // Anotar ANTES de pulsar: si algo falla después, jamás se repite.
       baseline = await bodyText(page);
       if(Number.isSafeInteger(owner)&&owner>0)baselinePropio=await baselineReciboPropio(page,expected,fixtureOrigin,now,sigue);
       // The dedicated seller search cannot authorize a changed form.
-      if(!sigue()||!await verifiedMarketplaceCity(page,expectedCity,paso>0).catch(()=>false))return failCity();
+      if(!sigue()||!await verifiedMarketplaceCity(page,expectedCity,paso>0).catch(()=>false))return {ok:false,resultado:failCity()};
       intentoAt = now();
       if (!exactToastIn(baseline)) await iniciarObservacionToast(page,tokenToast);
       try { ledger.set(key, { estado: 'intentando', at: intentoAt, intentoAt, productId:expected.productId, title:expected.title, price:expected.price, city:expected.city, owner, requiereIdentidadPropia:Number.isSafeInteger(owner)&&owner>0, ...(baselinePropio?{baselinePropio}:{}) }); }
-      catch { await cerrarObservacionToast(page,tokenToast); return out('registro_no_disponible', 'No pude guardar el intento para evitar duplicados. No pulsé Publicar.'); }
-      if (!sigue()) { saved.resume?.rastreo?.cerrar(); await cerrarObservacionToast(page,tokenToast); return out('formulario','El control cambió antes del clic. No pulsé Publicar.'); }
+      catch { await cerrarObservacionToast(page,tokenToast); return {ok:false,resultado:out('registro_no_disponible', 'No pude guardar el intento para evitar duplicados. No pulsé Publicar.')}; }
+      if (!sigue()) { saved.resume?.rastreo?.cerrar(); await cerrarObservacionToast(page,tokenToast); return {ok:false,resultado:out('formulario','El control cambió antes del clic. No pulsé Publicar.')}; }
       await pub.loc.click({ timeout: 4000 }).catch(() => {});
-      clickedPublish = true;
-      // Desde la reserva y el único clic no se vuelve a verificar/cargar
-      // adjuntos. Liberar cuerpos incluso si Meta no cambia de documento.
+      clickedPublish=true;
       saved.resume?.rastreo?.cerrar();
-      break;
+      return {ok:true};
     }
-    if (pub.count > 1) return out('publicar', 'Hay más de un botón Publicar visible. No pulsé ninguno.');
-    const next = await actionButton(page, /^(siguiente|next)$/i);
-    if (next.count !== 1) return out('siguiente', 'No encontré un único botón Siguiente ni Publicar. No pulsé nada más.', { botones: await buttonNames(page) });
-    if (!next.enabled) return out('siguiente', 'Siguiente está deshabilitado: falta completar algo en la ficha. No lo pulsé.', { botones: await buttonNames(page) });
-    if (!await verifiedMarketplaceCity(page, expectedCity, paso > 0).catch(() => false) || !sigue()) return failCity();
-    await etapaMonitor(null);
-    await next.loc.click({ timeout: 4000 });
-    await new Promise(r => setTimeout(r, 1500));
+  });
+  if(!transicion.ok){
+    const resultado=transicion.resultado;
+    if(resultado.consultarBotones){delete resultado.consultarBotones;resultado.botones=await buttonNames(page);}
+    return resultado;
   }
-  if (!clickedPublish) return out('publicar', 'Después de Siguiente no apareció el botón Publicar. No publiqué.', { botones: await buttonNames(page) });
+  if(!clickedPublish)return out('publicar','No se registró el clic único de publicar.');
 
   // A partir de aquí ya se pulsó Publicar: solo se observa. Nunca se vuelve a pulsar.
   const deadline = Date.now() + waitMs;
