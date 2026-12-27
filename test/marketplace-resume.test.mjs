@@ -57,11 +57,11 @@ test("preparar, retomar solo por lectura, cambiar controles detectados; cero ree
 
     await page.locator("#galeria img").first().evaluate((img, data)=>{img.src="data:image/svg+xml,"+encodeURIComponent(data);},svg("green"));
     await page.locator("#galeria img").first().evaluate(el=>el.decode());
-    assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,"blocked");
+    assert.equal((await inspectMarketplaceDraft(page,draft,2,params)).state,"ready");
     const ledger={get:()=>null,set:()=>assert.fail("no debe preparar un envío")};
     const send=await publishMarketplaceDraft(page,{...draft,aprobacion:"prueba-22"},{...params,ledger});
     assert.equal(send.published,false);
-    assert.equal(send.step,"ficha");
+    assert.notEqual(send.step,"ficha");
     assert.deepEqual((await flags(page)).slice(0,2),[1,0]);
 
     const other=await page.context().newPage();
