@@ -17,13 +17,15 @@ import { resolverConsultaUbicacionMarketplace } from './marketplace-location.mjs
 import { prepareMarketplaceDraft, inspectMarketplaceDraft, publishMarketplaceDraft, consultarReciboMarketplace, openMarketplaceForm, isMarketplaceForm, MARKETPLACE, cityKey } from './marketplace-draft.mjs';
 import { crearFuentePantallaPanel } from './panel-frame.mjs';
 import { crearMonitorFicha, identidadMonitorValida } from './marketplace-progress.mjs';
-import { crearVerificadorVentas, ventasOrigins, VENTAS_SESSION_MS } from './ventaspro-bridge.mjs';
+import { crearVerificadorVentasPorNegocio, idTitularVentas, ventasOrigins, VENTAS_SESSION_MS } from './ventaspro-bridge.mjs';
 import { accionDesdeComando, motivoDeRiesgo, REGLA_SIN_CONFIRMAR } from './atlas-control.mjs';
 import { publishSocialPost, abrirInicioDeSesion, validarPedidoSocial, detectarSesiones, cuentaTikTokNavegador, cuentaTikTokDePagina, paginaDeRed, origenDePruebaSocial, urlDeAcceso, REDES_ACCESO } from './social-publish.mjs';
 
 const config = loadConfig();
 const ventasSecret = config.ventasProEmbed ? process.env.VENTASPRO_BRIDGE_SECRET : undefined;
-const verificarVentas = crearVerificadorVentas(ventasSecret);
+const ventasTenantId = idTitularVentas(process.env.VENTASPRO_PANEL_TENANT_ID);
+const verificarVentas = crearVerificadorVentasPorNegocio(ventasSecret, ventasTenantId);
+if (config.ventasProEmbed && ventasTenantId === null) console.warn('Puente VentasPro deshabilitado: propietario no configurado o inválido.');
 const ventasSessions = new Map();
 let ventasActionRunning = false;
 const marketplaceTasksInTab = new WeakMap();
@@ -42,19 +44,20 @@ const ventasNavigationOrigins = new Set([
     || (config.allowPrivate && /^http:\/\/(?:127\.0\.0\.1|localhost):\d{2,5}$/i.test(s))),
 ]);
 // Negocio dueño de este navegador (un perfil persistente = un negocio).
-const ventasTenantId = Number(process.env.VENTASPRO_PANEL_TENANT_ID);
 const marketplaceLedger = createMarketplaceLedger(path.join(config.dataDir, 'marketplace-publicaciones.json'));
 const socialLedger = createMarketplaceLedger(path.join(config.dataDir, 'social-publicaciones.json'));
 function grantDelNegocio(grant) {
-  return grant && (!Number.isSafeInteger(ventasTenantId) || ventasTenantId < 1 || grant.sub === ventasTenantId) ? grant : null;
+  return grant && ventasTenantId !== null && grant.sub === ventasTenantId ? grant : null;
 }
 
 function ventasCookie(req) {
+  if (!config.ventasProEmbed || ventasTenantId === null) return null;
   const token = String(req.headers.cookie || '').match(/(?:^|;\s*)__Host-ventas_nav=([0-9a-f]{64})(?:;|$)/)?.[1];
   return token && ventasSessions.get(token) > Date.now() ? token : null;
 }
 
 async function ventasBridge(req, res, pathname) {
+  if (!config.ventasProEmbed || ventasTenantId === null) return fail(res, 401, 'Acceso de VentasPro no disponible.');
   if (req.method !== 'POST') return fail(res, 405, 'Método no permitido.');
   if (pathname === '/api/ventaspro/session') {
     if (!ventasOrigins.has(req.headers.origin) || !secureCookie(req)) return fail(res, 403, 'Origen no permitido.');
@@ -76,7 +79,7 @@ async function ventasBridge(req, res, pathname) {
   if (pathname === '/api/ventaspro/marketplace-location' && !req.headers.origin) {
     const input=await readBody(req,8192);
     const resultado=await resolverConsultaUbicacionMarketplace(input,{
-      verificarVentas,tenantId:Number(process.env.VENTASPRO_PANEL_TENANT_ID),browser,estado:state,
+      verificarVentas,tenantId:ventasTenantId,browser,estado:state,
       estaOcupado:()=>ventasActionRunning,
       bloquear:()=>{ventasActionRunning=true;},desbloquear:()=>{ventasActionRunning=false;},
     });
