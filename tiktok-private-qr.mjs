@@ -5,6 +5,7 @@ const bad=(status,error)=>({status,body:{ok:false,error}});
 const good=body=>({status:200,body:{ok:true,...body}});
 const TTL=180000;
 const qrChoice=/^(?:use qr code|usar (?:el )?c[oó]digo qr|utilizar (?:el )?c[oó]digo qr)$/i;
+const qrExpired=/^(?:qr code (?:has )?expired|the qr code has expired|(?:el )?c[oó]digo qr (?:ha )?(?:caducado|vencido|expirado))\.?$/i;
 const qrHeading=/^(?:log in with qr code|scan (?:the )?qr code(?: with your tiktok app)?|iniciar sesi[oó]n con (?:el )?c[oó]digo qr|escanea(?:r)? (?:el )?c[oó]digo qr(?: con (?:tu )?app de tiktok)?)$/i;
 const allowedOrigins=fixtureOrigin=>new Set(fixtureOrigin?[fixtureOrigin]:['https://www.tiktok.com','https://tiktok.com']);
 function pageAllowed(url,origins){try{const u=new URL(url);return !u.username&&!u.password&&origins.has(u.origin);}catch{return false;}}
@@ -65,11 +66,12 @@ export function crearMonitorTikTokQrPrivado({browser,occupied,lock,unlock,fixtur
   // A successful scan may redirect. This does not prove a connected account.
   if(!isLogin(u))return {estado:'salio_login'};
   try{
-   const result=await x.page.evaluate(({heading})=>{
-    const re=new RegExp(heading,'i');
+   const result=await x.page.evaluate(({heading,expired})=>{
+    const re=new RegExp(heading,'i'),exp=new RegExp(expired,'i');
     const visible=e=>{const r=e.getBoundingClientRect(),css=getComputedStyle(e);return r.width>0&&r.height>0&&css.visibility!=='hidden'&&css.display!=='none';};
     if([...document.querySelectorAll('input:not([type=hidden]),textarea,[contenteditable=true],[role=textbox],iframe')].some(visible))return {estado:'no_confirmado'};
     const headNodes=document.querySelectorAll('h1,h2,h3,[role=heading],p,span,div');if(headNodes.length>6000)return {estado:'no_confirmado'};
+    if([...headNodes].some(e=>visible(e)&&e.children.length===0&&exp.test((e.textContent||'').trim())))return {estado:'qr_vencido'};
     const heads=[...headNodes].filter(e=>visible(e)&&e.children.length===0&&re.test((e.textContent||'').trim()));
     if(heads.length!==1)return {estado:'sin_qr'};
     // Only a square, visible image/canvas/SVG within the login viewport.
@@ -79,13 +81,21 @@ export function crearMonitorTikTokQrPrivado({browser,occupied,lock,unlock,fixtur
     const h=heads[0].getBoundingClientRect();
     if(Math.abs((h.x+h.width/2)-(r.x+r.width/2))>260||Math.abs((h.y+h.height/2)-(r.y+r.height/2))>480)return {estado:'no_confirmado'};
     return {estado:'qr_visible',clip:{x:Math.floor(r.x),y:Math.floor(r.y),width:Math.ceil(r.right)-Math.floor(r.x),height:Math.ceil(r.bottom)-Math.floor(r.y)}};
-   },{heading:qrHeading.source});
+   },{heading:qrHeading.source,expired:qrExpired.source});
    return result;
   }catch{return{estado:'no_confirmado'};}
  }
  async function frame(x){
   if(!still(x))return bad(409,'La pestaña privada perdió identidad.');
-  const c=await classify(x);
+  let c=await classify(x);
+  // El botón QR oficial puede aparecer después del DOM inicial. Durante esta
+  // misma solicitud solo se elige una vez y nunca se genera otro QR por sondeo.
+  if(c.estado==='sin_qr'&&!x.qrSolicitado&&!x.expired&&Date.now()<x.expires&&still(x)){
+   let targets=x.page.getByRole('button',{name:qrChoice}).filter({visible:true});
+   let count=await targets.count();
+   if(count===0){targets=x.page.getByText(qrChoice,{exact:true}).filter({visible:true});count=await targets.count();}
+   if(count===1&&still(x)&&Date.now()<x.expires){x.qrSolicitado=true;try{await targets.first().click({timeout:3000});}catch{return good({tabId:x.id,estado:'no_confirmado',expiraEn:x.expires});}c=await classify(x);}
+  }
   if(c.estado!=='qr_visible')return good({tabId:x.id,estado:c.estado,expiraEn:x.expires});
   const before=x.page.url();
   const bytes=await x.page.screenshot({type:'png',clip:c.clip,scale:'css',timeout:3500});
@@ -111,16 +121,7 @@ export function crearMonitorTikTokQrPrivado({browser,occupied,lock,unlock,fixtur
    await x.page.route('**/*',r=>{const q=r.request();if(q.isNavigationRequest()&&!pageAllowed(q.url(),origins))return r.abort();return r.fallback();});
    await x.page.goto(urlDeAcceso('tiktok',fixtureOrigin),{waitUntil:'domcontentloaded',timeout:7000});
    if(!still(x)||!pageAllowed(x.page.url(),origins))throw Error('identity');
-   // No arbitrary button: choose the official QR option only if exactly one visible match.
-   if(isLogin(x.page.url())){
-    const c=await classify(x);
-    if(c.estado==='sin_qr'){
-     let targets=x.page.getByRole('button',{name:qrChoice}).filter({visible:true});
-     let count=await targets.count();
-     if(count===0){targets=x.page.getByText(qrChoice,{exact:true}).filter({visible:true});count=await targets.count();}
-     if(count===1&&still(x)){await targets.first().click({timeout:3000});}
-    }
-   }
+   // frame() may choose the specific official QR button once, including delayed loading.
    const r=await frame(x);
    if(r.status!==200){await close(x);return r;}
    x.timer=setTimeout(()=>{x.expired=true;if(!x.busy)void close(x);},Math.max(1,x.expires-Date.now()));x.timer.unref?.();
