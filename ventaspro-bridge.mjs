@@ -28,3 +28,19 @@ export function crearVerificadorVentas(secret, now = Date.now) {
     return payload;
   };
 }
+
+// Un perfil persistente pertenece a un solo negocio, identificado explícitamente.
+export function idTitularVentas(raw) {
+  if (typeof raw !== 'string' || !/^[1-9][0-9]*$/.test(raw)) return null;
+  const id = Number(raw);
+  return Number.isSafeInteger(id) ? id : null;
+}
+
+export function crearVerificadorVentasPorNegocio(secret, tenantId, now = Date.now) {
+  const verificar = crearVerificadorVentas(secret, now);
+  return (ticket, scope) => {
+    if (!Number.isSafeInteger(tenantId) || tenantId < 1) return null;
+    const grant = verificar(ticket, scope);
+    return grant?.sub === tenantId ? grant : null;
+  };
+}

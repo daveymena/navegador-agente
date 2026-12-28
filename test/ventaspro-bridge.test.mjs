@@ -24,7 +24,7 @@ test('la firma vence, no cambia de fin ni se puede repetir', () => {
 
 test('el panel recibe sesión privada sin contraseña ni el token de la API', async () => {
   const app = await startApp({ env: { APP_PASSWORD: 'ClaveFicticia123', PUBLIC_ACCESS: '0',
-    ALLOW_PRIVATE_NETWORK: '0', VENTASPRO_EMBED: '1', VENTASPRO_BRIDGE_SECRET: secret } });
+    ALLOW_PRIVATE_NETWORK: '0', VENTASPRO_EMBED: '1', VENTASPRO_BRIDGE_SECRET: secret, VENTASPRO_PANEL_TENANT_ID: '1' } });
   try {
     const call = (path, options) => fetch(app.baseUrl + path, options);
     const auth = (ticket, caller = origin) => call('/api/ventaspro/session', {
@@ -70,7 +70,7 @@ test('el panel recibe sesión privada sin contraseña ni el token de la API', as
 
 test('Atlas controla la misma pantalla que observa el monitor', { skip: !process.env.PLAYWRIGHT_EXECUTABLE_PATH }, async () => {
   const app = await startApp({ env: { APP_PASSWORD: 'ClaveFicticia123', PUBLIC_ACCESS: '0',
-    ALLOW_PRIVATE_NETWORK: '0', VENTASPRO_EMBED: '1', VENTASPRO_BRIDGE_SECRET: secret } });
+    ALLOW_PRIVATE_NETWORK: '0', VENTASPRO_EMBED: '1', VENTASPRO_BRIDGE_SECRET: secret, VENTASPRO_PANEL_TENANT_ID: '1' } });
   try {
     const control = (accion, extra = {}) => fetch(app.baseUrl + '/api/ventaspro/control', {
       method: 'POST', body: JSON.stringify({ ticket: sign('control', { command: { accion, ...extra } }) })
@@ -105,4 +105,49 @@ test('Atlas controla la misma pantalla que observa el monitor', { skip: !process
       assert.ok(!events.includes('apiToken'));
     } finally { clearTimeout(timeout); await reader.cancel(); }
   } finally { await app.stop(); }
+});
+
+test('propietario explícito: rechaza dueño ausente, inválido o ajeno y mantiene instancias aisladas', async () => {
+  const options = { APP_PASSWORD: 'ClaveFicticia123', PUBLIC_ACCESS:'0', ALLOW_PRIVATE_NETWORK:'0',
+    VENTASPRO_EMBED:'1', VENTASPRO_BRIDGE_SECRET:secret, ALLOW_EXTERNAL_BROWSING:'0' };
+  const auth = (app, sub) => fetch(app.baseUrl + '/api/ventaspro/session', {
+    method:'POST', headers:{origin,'x-forwarded-proto':'https','Content-Type':'text/plain;charset=UTF-8'},
+    body: JSON.stringify({ticket:sign('session',{sub})})
+  });
+  const control = (app, sub) => fetch(app.baseUrl + '/api/ventaspro/control', {
+    method:'POST', body:JSON.stringify({ticket:sign('control',{sub,command:{accion:'publicar_marketplace'}})})
+  });
+  for (const owner of ['', '1e0', '0', '9007199254740993']) {
+    const app = await startApp({env:{...options,VENTASPRO_PANEL_TENANT_ID:owner}});
+    try {
+      const denied=await auth(app,1);
+      assert.equal(denied.status,401);
+      assert.equal(denied.headers.get('set-cookie'),null);
+      assert.equal((await control(app,1)).status,401);
+    } finally {await app.stop();}
+  }
+  const a=await startApp({env:{...options,VENTASPRO_PANEL_TENANT_ID:'1'}});
+  const b=await startApp({env:{...options,VENTASPRO_PANEL_TENANT_ID:'2'}});
+  try {
+    assert.notEqual(a.dataDir,b.dataDir);
+    assert.equal((await auth(a,2)).status,401);
+    assert.equal((await auth(b,1)).status,401);
+    assert.equal((await control(a,2)).status,401);
+    assert.equal((await control(b,1)).status,401);
+    const ownA=await auth(a,1); const ownB=await auth(b,2);
+    assert.equal(ownA.status,200); assert.equal(ownB.status,200);
+    const cookieA=ownA.headers.get('set-cookie').split(';')[0];
+    const cookieB=ownB.headers.get('set-cookie').split(';')[0];
+    assert.notEqual(cookieA,cookieB);
+    assert.equal((await fetch(a.baseUrl+'/api/state',{headers:{cookie:cookieA}})).status,200);
+    assert.equal((await fetch(b.baseUrl+'/api/state',{headers:{cookie:cookieA}})).status,401);
+    assert.equal((await fetch(b.baseUrl+'/api/state',{headers:{cookie:cookieB}})).status,200);
+  } finally {await a.stop(); await b.stop();}
+  const local=await startApp({env:{...options,VENTASPRO_EMBED:'0',VENTASPRO_PANEL_TENANT_ID:''}});
+  try {
+    assert.equal((await auth(local,1)).status,401);
+    const login=await fetch(local.baseUrl+'/api/login',{method:'POST', headers:{origin:local.baseUrl.replace('http:','https:'),'content-type':'application/json','x-forwarded-proto':'https'},body:JSON.stringify({password:options.APP_PASSWORD})});
+    assert.equal(login.status,200);
+    assert.equal((await fetch(local.baseUrl+'/api/state',{headers:{cookie:login.headers.get('set-cookie').split(';')[0]}})).status,200);
+  } finally {await local.stop();}
 });
