@@ -188,6 +188,8 @@ export class BrowserController {
     this.streamClient = null;
     this.streamPage = null;
     this.streaming = false;
+    this.streamRevision = 0;
+    this.streamChain = Promise.resolve();
     this.browserStatus = 'detenido';
     this.lastBrowserError = '';
     this.recovering = null;
@@ -294,6 +296,8 @@ export class BrowserController {
     this.pageIds.clear();
     this.titles.clear();
     this.refFrames.clear();
+    this.cdpSessions = new WeakMap();
+    this.streamRevision++;
     this.streaming = false;
     this.streamClient = null;
     this.streamPage = null;
@@ -340,7 +344,7 @@ export class BrowserController {
     if (!id) return;
     this.activeId = id;
     this.lastNewTab = { id, url: page.url(), title: this.titles.get(page) || '' };
-    if (this.streamHandler) this.restartStreaming().catch(() => {});
+    if (this.streamHandler && (this.streamPage !== page || !this.streaming)) this.restartStreaming().catch(() => {});
   }
 
   registerPage(page, { activate = true } = {}) {
@@ -358,6 +362,14 @@ export class BrowserController {
     const id = this.pageIds.get(page);
     this.pageIds.delete(page);
     this.titles.delete(page);
+    // Los frames de una pestaña cerrada no son referencias utilizables. No
+    // retener sus objetos Playwright ni conservar sesiones CDP de captura.
+    for (const [ref, frame] of this.refFrames) {
+      try { if (frame.page() === page) this.refFrames.delete(ref); } catch {}
+    }
+    const captura = this.cdpSessions.get(page);
+    this.cdpSessions.delete(page);
+    if (captura) void Promise.resolve(captura).then(client => client.detach()).catch(() => {});
     if (this.activeId === id) {
       const remaining = [...this.pageIds.keys()].filter(item => !item.isClosed());
       this.activeId = remaining.length ? this.pageIds.get(remaining[remaining.length - 1]) : null;
@@ -389,7 +401,12 @@ export class BrowserController {
     });
     page.on('close', () => this.unregisterPage(page));
     page.on('framenavigated', frameInfo => {
-      if (frameInfo === page.mainFrame()) this.sync();
+      if (frameInfo !== page.mainFrame()) return;
+      this.sync();
+      // Chromium puede rechazar el screencast inicial de about:blank mientras
+      // el target nuevo aún se adjunta. Reintentar al confirmar la navegación,
+      // no en bucle; las capturas de respaldo siguen disponibles.
+      if (this.page === page && this.streamHandler && !this.streaming) this.restartStreaming().catch(() => {});
     });
     page.on('console', message => {
       if (message.type() !== 'error') return;
@@ -478,17 +495,23 @@ export class BrowserController {
     this.context = context;
     this.closed = false;
     context.on('page', page => {
+      if (this.context !== context) return;
       // Exclusive Meta AI background target; never register or broadcast its URL/title.
       if(this.metaAiOpening)return;
       this.registerPage(page, { activate: !this.marketplaceLocationOpening });
       this.sync();
     });
     context.on('close', () => {
+      // Tras una recuperación, un evento tardío del contexto anterior nunca
+      // debe limpiar las referencias del Chromium que acaba de abrirse.
+      if (this.context !== context) return;
       this.context = null;
       this.pageIds.clear();
       this.titles.clear();
       this.activeId = null;
       this.refFrames.clear();
+      this.cdpSessions = new WeakMap();
+      this.streamRevision++;
       this.streamClient = null;
       this.streamPage = null;
       this.streaming = false;
@@ -580,6 +603,8 @@ export class BrowserController {
     this.activeId = null;
     this.pageIds.clear();
     this.titles.clear();
+    this.refFrames.clear();
+    this.cdpSessions = new WeakMap();
     if (context) await context.close().catch(() => {});
     this.onChange();
   }
@@ -591,54 +616,107 @@ export class BrowserController {
     return this.restartStreaming();
   }
 
-  async restartStreaming() {
-    if (!this.streamHandler) return false;
-    const previous = this.streamClient;
+  // Activar pestaña, reconectar el visor y desconectarlo pueden coincidir.
+  // Serializar transiciones evita que dos sesiones queden capturando y que
+  // el último puntero oculte una sesión CDP anterior.
+  enqueueStream(fn) {
+    const job = this.streamChain.then(fn, fn);
+    this.streamChain = job.catch(() => {});
+    return job;
+  }
+
+  async streamDeadline(fn) {
+    let timer;
+    try {
+      return await Promise.race([
+        Promise.resolve().then(fn),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(Error('CDP stream timeout')), 1500); })
+      ]);
+    } finally { clearTimeout(timer); }
+  }
+
+  async releaseStreamClient(client) {
+    if (!client) return;
+    try { await this.streamDeadline(() => client.send('Page.stopScreencast')); } catch {}
+    try { await this.streamDeadline(() => client.detach()); } catch {}
+  }
+
+  restartStreaming() {
+    if (!this.streamHandler) return Promise.resolve(false);
+    const revision = ++this.streamRevision;
     this.streaming = false;
+    return this.enqueueStream(() => this.applyStream(revision));
+  }
+
+  async applyStream(revision) {
+    if (this.streamRevision !== revision || !this.streamHandler) return false;
+    const previous = this.streamClient;
     this.streamClient = null;
-    if (previous) {
-      try { await previous.send('Page.stopScreencast'); } catch {}
-      try { await previous.detach(); } catch {}
-    }
+    this.streamPage = null;
+    await this.releaseStreamClient(previous);
+    if (this.streamRevision !== revision || !this.streamHandler) return false;
     const page = this.page;
     if (!page || page.isClosed()) return false;
+    const alive = () => this.streamRevision === revision && !!this.streamHandler &&
+      this.page === page && !page.isClosed();
+    let client;
     try {
-      const client = await page.context().newCDPSession(page);
+      const creating = page.context().newCDPSession(page);
+      try { client = await this.streamDeadline(() => creating); }
+      catch {
+        // Si CDP responde después del plazo, liberar la sesión tardía también.
+        void Promise.resolve(creating).then(late => this.releaseStreamClient(late)).catch(() => {});
+        return false;
+      }
+      if (!alive()) {
+        await this.releaseStreamClient(client);
+        return false;
+      }
       this.streamClient = client;
       this.streamPage = page;
       client.on('Page.screencastFrame', event => {
-        if (this.streamClient !== client) return;
-        try { this.streamHandler?.(event.data, event.metadata || {}); } catch {}
+        // Reconocer los frames aunque el target se esté cerrando. Solo el
+        // visor de la pestaña vigente se entrega a la interfaz.
         client.send('Page.screencastFrameAck', { sessionId: event.sessionId }).catch(() => {});
+        if (this.streamClient !== client || !alive()) return;
+        try { this.streamHandler?.(event.data, event.metadata || {}); } catch {}
       });
       client.on('Page.screencastFrameStopped', () => {
-        if (this.streamClient === client) this.streaming = false;
+        if (this.streamClient === client && alive()) this.streaming = false;
       });
-      await client.send('Page.startScreencast', {
+      await this.streamDeadline(() => client.send('Page.startScreencast', {
         format: 'jpeg',
         quality: this.config.limits.captureQuality,
         maxWidth: 1280,
         maxHeight: 800,
         everyNthFrame: 1
-      });
-      this.streaming = true;
-    } catch {
+      }));
+      if (alive() && this.streamClient === client) {
+        this.streaming = true;
+        return true;
+      }
+    } catch {}
+    if (this.streamClient === client) {
       this.streamClient = null;
+      this.streamPage = null;
       this.streaming = false;
     }
-    return this.streaming;
+    // También detach si Page.startScreencast rechazó o si hubo cambio de
+    // pestaña/stop mientras Chromium iniciaba la captura.
+    await this.releaseStreamClient(client);
+    return false;
   }
 
-  async stopStreaming() {
+  stopStreaming() {
     this.streamHandler = null;
     this.streaming = false;
-    const client = this.streamClient;
-    this.streamClient = null;
-    this.streamPage = null;
-    if (client) {
-      try { await client.send('Page.stopScreencast'); } catch {}
-      try { await client.detach(); } catch {}
-    }
+    this.streamRevision++;
+    return this.enqueueStream(async () => {
+      const client = this.streamClient;
+      this.streamClient = null;
+      this.streamPage = null;
+      await this.releaseStreamClient(client);
+    });
   }
 
   async syncPage() {
@@ -1412,13 +1490,18 @@ export class BrowserController {
     });
   }
 
-  async cdpSession(page) {
-    let client = this.cdpSessions.get(page);
-    if (!client) {
-      client = await page.context().newCDPSession(page);
-      this.cdpSessions.set(page, client);
+  cdpSession(page) {
+    let pending = this.cdpSessions.get(page);
+    if (!pending) {
+      // Cachear la PROMESA desde el principio: dos capturas simultáneas de
+      // la misma página nunca crearán dos sesiones CDP.
+      pending = Promise.resolve().then(() => page.context().newCDPSession(page));
+      this.cdpSessions.set(page, pending);
+      pending.catch(() => {
+        if (this.cdpSessions.get(page) === pending) this.cdpSessions.delete(page);
+      });
     }
-    return client;
+    return pending;
   }
 
   async screenshot({ format = 'jpeg', quality = 70 } = {}) {
