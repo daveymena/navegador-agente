@@ -1,3 +1,4 @@
+import { sseChunk, writeSseChunk } from './monitor-sse.mjs';
 import { leerMetaAiAislada, resolverVistaMetaAi } from './meta-ai-tab.mjs';
 import { crearMonitorMetaAi, resolverMonitorMetaAi } from './meta-ai-monitor.mjs';
 import { createMarketplaceLedger } from './marketplace-ledger.mjs';
@@ -566,6 +567,7 @@ const state = {
 
 let browserReady = false;
 let frame = null;
+let framePage = null;
 const clients = new Map();
 let activeTask = null;
 let activeAbort = null;
@@ -613,17 +615,31 @@ const control = {
 
 // ---------------------------------------------------------------- eventos / persistencia
 
+function removeClient(response) {
+  if (!clients.delete(response)) return;
+  if (!clients.size) {
+    frame = null;
+    framePage = null;
+    cancelCaptureTick();
+    browser.stopStreaming().catch(() => {});
+  }
+}
+
 function sendEvent(response, name, value) {
-  response.write('event: ' + name + '\ndata: ' + JSON.stringify(value) + '\n\n');
+  const result = writeSseChunk(response, sseChunk(name, value), { frame: name === 'frame' });
+  if (result === 'closed') removeClient(response);
+  return result;
 }
 
 function emit(name, value) {
+  if (!clients.size) return;
+  // El JPEG grande es el mismo para todos los lectores autorizados: no se
+  // vuelve a serializar por cada socket.
+  let chunk;
+  try { chunk = sseChunk(name, value); } catch { return; }
   for (const client of clients.keys()) {
-    try {
-      sendEvent(client, name, value);
-    } catch {
-      clients.delete(client);
-    }
+    const result = writeSseChunk(client, chunk, { frame: name === 'frame' });
+    if (result === 'closed') removeClient(client);
   }
 }
 
@@ -632,7 +648,7 @@ function broadcastState() {
     try {
       sendEvent(client, 'state', publicState({ includeToken }));
     } catch {
-      clients.delete(client);
+      removeClient(client);
     }
   }
 }
@@ -1655,77 +1671,94 @@ function sse(req, res, includeToken, embedToken = null) {
   const expiryCheck = embedToken ? setInterval(() => {
     if (!(ventasSessions.get(embedToken) > Date.now())) res.end();
   }, 15_000).unref() : null;
-  res.once('close', () => { if (expiryCheck) clearInterval(expiryCheck); });
+  const disconnect = () => {
+    if (expiryCheck) clearInterval(expiryCheck);
+    removeClient(res);
+  };
+  // El cierre de la respuesta y los errores también se producen por
+  // desconexión del proxy; no depender exclusivamente del request.
+  res.once('close', disconnect);
+  res.once('error', disconnect);
+  req.once('close', disconnect);
+  req.once('error', disconnect);
   sendEvent(res, 'state', publicState({ includeToken }));
-  if (frame) sendEvent(res, 'frame', frame);
-  ensureStreaming().then(() => primeFrame()).catch(() => {});
-  req.on('close', () => {
-    clients.delete(res);
-    if (!clients.size) browser.stopStreaming().catch(() => {});
-  });
-  req.on('error', () => {
-    clients.delete(res);
-    if (!clients.size) browser.stopStreaming().catch(() => {});
-  });
+  if (frame && framePage === browser.page && clients.has(res)) sendEvent(res, 'frame', frame);
+  if (clients.has(res)) {
+    scheduleCaptureTick(150);
+    ensureStreaming().then(() => primeFrame()).catch(() => {});
+  }
   return undefined;
 }
 
 setInterval(() => {
   for (const client of clients.keys()) {
-    try {
-      client.write(': ping\n\n');
-    } catch {
-      clients.delete(client);
-    }
+    if (writeSseChunk(client, ': ping\n\n') === 'closed') removeClient(client);
   }
 }, 20000).unref();
 
 let capturing = false;
 let streamingPromise = null;
+let captureTimer = null;
+let captureRunning = false;
 async function ensureStreaming() {
-  if (!browser.ready || browser.streaming) return Boolean(browser.streaming);
-  if (streamingPromise) return streamingPromise;
+  if (!clients.size || !browser.ready || browser.streaming) return Boolean(browser.streaming);
+  if (streamingPromise) {
+    const result = await streamingPromise;
+    // Una conexión nueva pudo llegar mientras la anterior se desconectaba.
+    // Retomar una vez si stopStreaming invalidó el handler de esa conexión.
+    if (!result && clients.size && browser.ready && !browser.streamHandler) return ensureStreaming();
+    return result;
+  }
   streamingPromise = browser.startStreaming((data, metadata) => {
+    if (!clients.size || !browser.ready) return;
     const width = Number(metadata.deviceWidth) || 1280;
     const height = Number(metadata.deviceHeight) || 800;
     frame = { image: 'data:image/jpeg;base64,' + data, width, height };
-    if (clients.size) emit('frame', frame);
+    framePage = browser.page;
+    emit('frame', frame);
   }).catch(error => {
     console.error('No se pudo iniciar el streaming CDP; se usarán capturas periódicas:', error.message);
     return false;
   }).finally(() => { streamingPromise = null; });
   return streamingPromise;
 }
-async function primeFrame() {
-  if (!browser.ready) return;
-  try {
-    const bytes = await browser.screenshot({ format: 'jpeg', quality: config.limits.captureQuality });
-    if (bytes) {
-      frame = { image: 'data:image/jpeg;base64,' + bytes.toString('base64'), width: 1280, height: 800 };
-      if (clients.size) emit('frame', frame);
-    }
-  } catch {}
-}
-async function captureFrame() {
-  if (browser.streaming) return;
+
+async function primeFrame({ fallback = false } = {}) {
   if (!clients.size || capturing || !browser.ready) return;
+  if (fallback && browser.streaming) return;
+  const page = browser.page;
+  if (!fallback && browser.streaming && frame && framePage === page) return;
   capturing = true;
   try {
     const bytes = await browser.screenshot({ format: 'jpeg', quality: config.limits.captureQuality });
-    if (bytes) {
+    if (bytes && clients.size && browser.page === page && (!fallback || !browser.streaming)) {
       frame = { image: 'data:image/jpeg;base64,' + bytes.toString('base64'), width: 1280, height: 800 };
+      framePage = page;
       emit('frame', frame);
     }
   } catch {} finally {
     capturing = false;
   }
 }
+function cancelCaptureTick() {
+  if (captureTimer !== null) clearTimeout(captureTimer);
+  captureTimer = null;
+}
+function scheduleCaptureTick(delay = config.limits.captureIntervalMs) {
+  if (closed || !clients.size || captureTimer !== null || captureRunning) return;
+  captureTimer = setTimeout(() => {
+    captureTimer = null;
+    void captureTick();
+  }, delay).unref();
+}
 async function captureTick() {
-  try { await captureFrame(); } finally {
-    if (!closed) setTimeout(captureTick, config.limits.captureIntervalMs).unref();
+  if (captureRunning) return;
+  captureRunning = true;
+  try { await primeFrame({ fallback: true }); } finally {
+    captureRunning = false;
+    scheduleCaptureTick();
   }
 }
-setTimeout(captureTick, 150).unref();
 
 // ---------------------------------------------------------------- estáticos
 
