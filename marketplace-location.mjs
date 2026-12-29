@@ -222,18 +222,32 @@ export async function leerUbicacionMarketplaceSinArrancar(browser,{timeoutMs=150
 
 }
 
-/** Handler compartido con la ruta HTTP real. Las dependencias de estado y lock
- * son del mismo servicio; no acepta ninguna acción aportada por el cliente. */
-export async function resolverConsultaUbicacionMarketplace(input,{verificarVentas,tenantId,browser,estado,estaOcupado,bloquear,desbloquear}){
+/** Consulta automática de solo lectura; la recuperación requiere un comando
+ * firmado de la pulsación explícita del titular. Nunca interrumpe otro trabajo. */
+export async function resolverConsultaUbicacionMarketplace(input,{verificarVentas,tenantId,browser,estado,estaOcupado,bloquear,desbloquear,tomarControl,iniciarNavegador}){
  const grant=verificarVentas(input?.ticket,'marketplace-location');
- if(!grant||grant.command!==undefined||!Number.isSafeInteger(tenantId)||tenantId<1||grant.sub!==tenantId)
+ const cmd=grant?.command;
+ const recuperar=cmd!==null&&typeof cmd==='object'&&!Array.isArray(cmd)&&Object.keys(cmd).length===1&&cmd.recuperarControl===true;
+ if(!grant||(cmd!==undefined&&!recuperar)||!Number.isSafeInteger(tenantId)||tenantId<1||grant.sub!==tenantId)
    return {status:401,body:{ok:false,error:'Monitor no autorizado.'}};
- if(estaOcupado()||estado.mode!=='agent'||estado.activeTaskId||!browser.ready||browser.pending>0)
-   return {status:409,body:{ok:false,estado:'no_verificada'}};
+ const ocupado=()=>estaOcupado()||estado.activeTaskId||browser.pending>0||browser.starting;
+ const no=(status,razon)=>({status,body:{ok:false,estado:'no_verificada',...(razon?{diagnostico:{razon}}:{})}});
+ if(ocupado())return no(409,recuperar?'tarea_activa':null);
+ if(!recuperar&&(estado.mode!=='agent'||!browser.ready))return no(409);
+ if(recuperar&&(typeof tomarControl!=='function'||typeof iniciarNavegador!=='function'))return no(503,'monitor_no_disponible');
  bloquear();
  try{
+  if(recuperar){
+   if(estado.mode==='manual')tomarControl();
+   if(estado.mode!=='agent'||estado.activeTaskId||browser.pending>0)return no(409,'control_cambio');
+   if(!browser.ready){
+    try{await iniciarNavegador();}catch{return no(503,'inicio_no_disponible');}
+   }
+   if(estado.mode!=='agent'||estado.activeTaskId||browser.pending>0)return no(409,'control_cambio');
+   if(!browser.ready)return no(503,'inicio_no_disponible');
+  }
   const {ubicacion,diagnostico}=await leerUbicacionMarketplaceSinArrancar(browser,{conDiagnostico:true,permitirLecturaIndependiente:true});
-  if(estado.mode!=='agent'||estado.activeTaskId)return {status:200,body:{ok:false,estado:'no_verificada',diagnostico:{razon:'control_cambio'}}};
+  if(estado.mode!=='agent'||estado.activeTaskId)return no(200,'control_cambio');
   if(!ubicacion)return {status:200,body:{ok:false,estado:'no_verificada',diagnostico}};
   return {status:200,body:{ok:true,estado:'observada',tenantId,fuente:'filtro_marketplace_visible',ubicacion}};
  }finally{desbloquear();}
