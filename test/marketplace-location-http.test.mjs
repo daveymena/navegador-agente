@@ -13,12 +13,12 @@ test('HTTP del mismo handler de producción: HMAC scope/sub/replay, disponibilid
   const body=Buffer.from(JSON.stringify(payload)).toString('base64url');
   return body+'.'+createHmac('sha256',Buffer.from(secret,'hex')).update(body).digest('hex');
  };
- let reads=0,locked=false,lockCount=0;
+ let reads=0,locked=false,lockCount=0,controls=0,starts=0;
  const forbidden=()=>assert.fail('Sin arrancar/navegar/effects');
  const page={on:()=>{},off:()=>{},url:()=>'https://www.facebook.com/marketplace/',isClosed:()=>false,evaluate:async()=>{reads++;return [{label:'Cali · En un radio de 35 km',contexto:'Ubicación',role:'button',visible:true,extra:'no debe salir'}]}};
  const browser={ready:true,pending:0,page,start:forbidden,ensure:forbidden,observe:forbidden,act:forbidden,prepare:forbidden};
  const estado={mode:'agent',activeTaskId:null};
- const deps={verificarVentas,tenantId,browser,estado,estaOcupado:()=>locked,bloquear:()=>{assert.equal(locked,false);locked=true;lockCount++},desbloquear:()=>{locked=false}};
+ const deps={verificarVentas,tenantId,browser,estado,estaOcupado:()=>locked,bloquear:()=>{assert.equal(locked,false);locked=true;lockCount++},desbloquear:()=>{locked=false},tomarControl:()=>{assert.equal(locked,true);controls++;estado.mode='agent'},iniciarNavegador:async()=>{assert.equal(locked,true);starts++;browser.ready=true;}};
  const server=createServer(async(req,res)=>{
   let body='';for await(const c of req)body+=c;
   const out=await resolverConsultaUbicacionMarketplace(JSON.parse(body),deps);
@@ -60,5 +60,21 @@ test('HTTP del mismo handler de producción: HMAC scope/sub/replay, disponibilid
   const duplicates=await Promise.all([post(shared),post(shared)]);
   assert.deepEqual(duplicates.map(x=>x.status).sort(),[200,401]);
   assert.equal(reads-before,1);assert.equal(locked,false);
+  const explicit=()=>token({command:{recuperarControl:true}});
+  estado.mode='manual';browser.ready=false;
+  assert.equal((await post(token())).status,409);assert.equal(controls,0);assert.equal(starts,0);
+  for(const t of [token({sub:99,command:{recuperarControl:true}}),token({command:{recuperarControl:true,extra:true}}),token({command:{recuperarControl:false}})])assert.equal((await post(t)).status,401);
+  estado.activeTaskId='publicacion';assert.equal((await post(explicit())).body.diagnostico.razon,'tarea_activa');estado.activeTaskId=null;
+  browser.pending=1;assert.equal((await post(explicit())).status,409);browser.pending=0;
+  locked=true;assert.equal((await post(explicit())).status,409);locked=false;
+  assert.equal(controls,0);assert.equal(starts,0);assert.equal(estado.mode,'manual');
+  assert.equal((await post(explicit())).body.ubicacion,'Cali');assert.equal(controls,1);assert.equal(starts,1);assert.equal(estado.mode,'agent');assert.equal(locked,false);
+  estado.mode='manual';assert.equal((await post(explicit())).body.ubicacion,'Cali');assert.equal(controls,2);assert.equal(starts,1);
+  browser.ready=false;
+  deps.iniciarNavegador=async()=>{estado.mode='manual';browser.ready=true;};
+  assert.equal((await post(explicit())).body.diagnostico.razon,'control_cambio');assert.equal(estado.mode,'manual');assert.equal(locked,false);
+  browser.ready=false;deps.iniciarNavegador=async()=>{throw Error('QA');};
+  assert.equal((await post(explicit())).body.diagnostico.razon,'inicio_no_disponible');assert.equal(locked,false);
+
  }finally{await new Promise(r=>server.close(r));}
 });
