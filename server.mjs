@@ -72,13 +72,14 @@ async function ventasBridge(req, res, pathname) {
     res.setHeader('Set-Cookie', '__Host-ventas_nav=' + token + '; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=' + (VENTAS_SESSION_MS / 1000));
     return json(res, 200, { ok: true });
   }
-  // Ubicación del filtro en la pestaña actual. Nada de startBrowser/ensure/observe/navigate.
+  // Consulta pasiva; solo el ticket explícito del titular puede recuperar control o arrancar.
   if (pathname === '/api/ventaspro/marketplace-location' && !req.headers.origin) {
     const input=await readBody(req,8192);
     const resultado=await resolverConsultaUbicacionMarketplace(input,{
       verificarVentas,tenantId:Number(process.env.VENTASPRO_PANEL_TENANT_ID),browser,estado:state,
-      estaOcupado:()=>ventasActionRunning,
-      bloquear:()=>{ventasActionRunning=true;},desbloquear:()=>{ventasActionRunning=false;},
+      estaOcupado:()=>ventasActionRunning||workerBusy||state.tasks.some(t=>t.status==='queued'),
+      bloquear:()=>{ventasActionRunning=true;},desbloquear:()=>{ventasActionRunning=false;queueMicrotask(worker);},
+      tomarControl:()=>control.setMode('agent'),iniciarNavegador:async()=>{await browser.start();syncBrowserState();},
     });
     return json(res,resultado.status,resultado.body);
   }
